@@ -1,0 +1,138 @@
+services:
+  sglang-chat:
+    image: lmsysorg/sglang:dev
+    container_name: sglang-gemma4
+    restart: unless-stopped
+    ipc: host
+    cap_add:
+      - SYS_NICE
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    volumes:
+      - /srv/ai-models:/models:ro
+      - sglang-cache:/root/.cache/sglang
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      - HF_TOKEN=${HF_TOKEN}
+    command: >
+      python3 -m sglang.launch_server
+      --model-path /models/Gemma-4-26B-A4B-GPTQ-INT4-G64
+      --host 0.0.0.0
+      --port 30000
+      --api-key ${INTERNAL_API_KEY}
+      --quantization compressed-tensors
+      --moe-runner-backend marlin
+      --enable-paged-experts
+      --paged-experts-num-resident 16
+      --enable-hierarchical-cache
+      --hicache-size 100
+      --schedule-policy lpm
+      --context-length 32768
+      --kv-cache-dtype fp8_e4m3
+      --mem-fraction-static 0.82
+      --max-running-requests 8
+      --reasoning-parser gemma4
+
+  llama-autocomplete:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: llama-coder
+    restart: unless-stopped
+    volumes:
+      - /srv/ai-models:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    command: >
+      --model /models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf
+      --alias qwen2.5-coder-1.5b
+      --host 0.0.0.0
+      --port 8080
+      --api-key ${INTERNAL_API_KEY}
+      --n-gpu-layers 99
+      --ctx-size 32768
+      --parallel 16
+      --cont-batching
+      --flash-attn on
+
+  postgres-db:
+    image: postgres:16-alpine
+    container_name: ai-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=aiadmin
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=litellm
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: openwebui-qdrant
+    restart: unless-stopped
+    volumes:
+      - qdrant-data:/qdrant/storage
+
+  litellm:
+    image: ghcr.io/berriai/litellm:main-latest
+    container_name: litellm-proxy
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    environment:
+      - DATABASE_URL=postgresql://aiadmin:${POSTGRES_PASSWORD}@postgres-db:5432/litellm
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+      - UI_USERNAME=admin
+      - UI_PASSWORD=${UI_PASSWORD}
+      - INTERNAL_API_KEY=${INTERNAL_API_KEY}
+      - STORE_MODEL_IN_DB=True
+    volumes:
+      - ./litellm_config.yaml:/app/config.yaml:ro
+    command: --config /app/config.yaml --port 4000 --num_workers 4
+    depends_on:
+      - postgres-db
+      - sglang-chat
+      - llama-autocomplete
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: open-webui
+    restart: unless-stopped
+    ports:
+      - "3000:8080"
+    environment:
+      - OPENAI_API_BASE_URL=http://litellm:4000/v1
+      - OPENAI_API_KEY=${LITELLM_MASTER_KEY}
+      - ENABLE_OLLAMA_API=False
+      - DATABASE_URL=postgresql://aiadmin:${POSTGRES_PASSWORD}@postgres-db:5432/openwebui
+      - VECTOR_DB=qdrant
+      - QDRANT_URI=http://qdrant:6333
+      - DEVICE_TYPE=cpu
+      - RAG_EMBEDDING_ENGINE=
+      - RAG_EMBEDDING_MODEL=/models/bge-m3
+      - HF_HUB_OFFLINE=1
+      - HF_TOKEN=${HF_TOKEN}
+    volumes:
+      - open-webui-data:/app/backend/data
+      - /srv/ai-models:/models:ro
+    depends_on:
+      - litellm
+      - postgres-db
+      - qdrant
+
+volumes:
+  open-webui-data:
+  postgres-data:
+  qdrant-data:
+  sglang-cache:

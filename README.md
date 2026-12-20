@@ -18,7 +18,7 @@ Desplegar, securizar y documentar una infraestructura de **Inteligencia Artifici
 
 * **SO Host:** Linux (Ubuntu Server / Debian) con drivers NVIDIA + CUDA 12.6.
 
-* **Motores de Inferencia:** `vLLM`, `SGLang`, `Ollama` .
+* **Motores de Inferencia:** `vLLM`, `SGLang`, `Ollama`, `llama.cpp`, `LMDeploy`, `TensorRT-LLM` (junto con `LiteLLM` como API Gateway en el stack de producción).
 
 * **Orquestación:** Docker y Docker Compose (`nvidia-container-toolkit`).
 
@@ -35,12 +35,17 @@ Desplegar, securizar y documentar una infraestructura de **Inteligencia Artifici
 │   ├── README.md                # Guía para levantar, parar y probar los distintos motores y modelos
 │   ├── Ollama/                  # Docker compose para levantar OpenWebUI + Ollama (prueba de motores y modelos)
 │   ├── vLLM/                    # Docker compose para levantar OpenWebUI + vLLM (prueba de motores)
-│   ├── sglang/                  # Docker compose para levantar OpenWebUI + SGLang (prueba de motores)
+│   ├── sglang/                  # Docker compose para levantar OpenWebUI + SGLang (Gemma 4 26B A4B)
+│   ├── SGlang-Llama/            # Stack de producción: SGLang + llama.cpp + LiteLLM + PostgreSQL + Qdrant + OpenWebUI
+│   ├── llama-cpp/               # Docker compose para llama.cpp (autocompletado + Gemma) + OpenWebUI
+│   ├── LMDeploy/                # Docker compose para OpenWebUI + LMDeploy (TurboMind)
+│   ├── tensorRT/                # Docker compose para TensorRT-LLM + OpenWebUI
 │   ├── Gemma4-e4b-it/           # Docker compose para levantar OpenWebUI + vLLM + Gemma4 (pruebas de modelos)
 │   └── Qwen2.5-7B/              # Docker compose para levantar OpenWebUI + vLLM + Qwen2.5 (pruebas de modelos)
 ├── benchmark/
 │   ├── benchmark.sh             # Script de estrés para medir latencia (TTFT) y tokens/s
-│   └── resultados/              # Logs comparativos de rendimiento y consumo de VRAM
+│   ├── benchmark_ollama_modelos.sh # Benchmark automatizado para comparar modelos en Ollama
+│   └── resultados/              # Logs e informes comparativos de rendimiento y consumo de VRAM
 ├── docs/
 │   ├── guia_instalacion.md      # Puesta en producción y configuración de drivers/Docker
 │   ├── securizacion_backups.md  # Políticas de acceso, red local, firewall y copias

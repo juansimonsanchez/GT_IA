@@ -1,53 +1,67 @@
 services:
   ollama:
     image: ollama/ollama:latest
-    container_name: ollama-backend
+    container_name: ollama
     restart: unless-stopped
     ports:
       - "11434:11434"
-    environment:
-      # -1 = El modelo permanece indefinidamente en VRAM tras usarse
-      - OLLAMA_KEEP_ALIVE=-1
-      # Permite varias peticiones simultáneas sobre el modelo residente
-      - OLLAMA_NUM_PARALLEL=4
-      # Evita que convivan dos modelos simultáneos agotando la GPU
-      - OLLAMA_MAX_LOADED_MODELS=1
     volumes:
       - /srv/ai-models/ollama:/root/.ollama
+    environment:
+      - OLLAMA_FLASH_ATTENTION=1
+      - OLLAMA_KV_CACHE_TYPE=q8_0
+      - OLLAMA_GPU_OVERHEAD=268435456
+      - OLLAMA_MAX_LOADED_MODELS=2
+      - OLLAMA_CONTEXT_LENGTH=8192
+      - OLLAMA_KEEP_ALIVE=-1
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
-              count: 1
+              count: all
               capabilities: [gpu]
-    networks:
-      - ai-network
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+
+  ollama-warmup:
+    image: curlimages/curl:latest
+    container_name: ollama-warmup
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "1/4 Descargando modelos base..."
+
+        echo "2/4 Creando alias con contexto fijo de 8196 tokens..."
+
+        echo "3/4 Precargando gemma4:26b-16k en VRAM..."
+        curl -s http://ollama:11434/api/generate -d '{"model": "gemma4:26b-iq4xs", "keep_alive": -1}' > /dev/null
+
+        echo "Listo: modelos creados y gemma4 residente en VRAM."
 
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
-    container_name: open-webui-frontend
+    container_name: open-webui
     restart: unless-stopped
     ports:
       - "3000:8080"
     volumes:
-      - openwebui_storage:/app/backend/data
+      - open_webui_data:/app/backend/data
     environment:
       - OLLAMA_BASE_URL=http://ollama:11434
-      - WEBUI_AUTH=True
-      - ENABLE_SIGNUP=True
-      - DEFAULT_USER_ROLE=user
-      - SHOW_ADMIN_DETAILS=False
-      # Muestra la velocidad y tiempos de inferencia en cada mensaje
-      - SHOW_GENERATION_DETAILS=True
+      - DEFAULT_MODELS=gemma4:26b-iq4xs
     depends_on:
-      - ollama
-    networks:
-      - ai-network
-
-networks:
-  ai-network:
-    driver: bridge
+      ollama:
+        condition: service_healthy
 
 volumes:
-  openwebui_storage:
+  ollama_data:
+  open_webui_data:

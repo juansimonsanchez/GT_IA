@@ -1,0 +1,17 @@
+model_list:
+  - model_name: gemma-4-chat
+    litellm_params:
+      model: openai//models/Gemma-4-26B-A4B-GPTQ-INT4-G64
+      api_base: http://sglang-chat:30000/v1
+      api_key: os.environ/INTERNAL_API_KEY
+
+  - model_name: qwen-coder-autocomplete
+    litellm_params:
+      model: openai/qwen2.5-coder-1.5b
+      api_base: http://llama-autocomplete:8080/v1
+      api_key: os.environ/INTERNAL_API_KEY
+
+litellm_settings:
+  drop_params: true
+  request_timeout: 120
+  turn_off_message_logging: true

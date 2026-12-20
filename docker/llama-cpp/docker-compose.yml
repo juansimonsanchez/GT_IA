@@ -1,0 +1,127 @@
+services:
+  # Modelo pequeño dedicado al autocompletado de código.
+  autocomplete:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13
+    container_name: llama-autocomplete
+    restart: unless-stopped
+    command:
+      # GGUF Q4_K_M de aproximadamente 940 MiB.
+      - --model
+      - /models/Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "3002"
+      - --ctx-size
+      - "4096"
+      # Un slot evita reservar memoria adicional para concurrencia.
+      - --parallel
+      - "1"
+      - --n-gpu-layers
+      - "999"
+      - --flash-attn
+      - on
+    volumes:
+      # Los modelos se montan en solo lectura desde el almacenamiento compartido.
+      - /srv/ai-models/gguf:/models:ro
+    ports:
+      - "3002:3002"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://127.0.0.1:3002/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            # Reserva una GPU NVIDIA mediante el NVIDIA Container Toolkit.
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      - llama-network
+
+  # Gemma 4 26B-A4B cuantizado en IQ3_XXS para chat y razonamiento.
+  gemma:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13
+    container_name: llama-gemma
+    restart: unless-stopped
+    command:
+      - --model
+      - /models/gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf
+      - --alias
+      - gemma-4-26B-A4B-it
+      - --host
+      - 0.0.0.0
+      - --port
+      - "3003"
+      - --ctx-size
+      - "8192"
+      # Una solicitud larga por vez; el benchmark de 30 solicitudes se procesa en cola.
+      - --parallel
+      - "1"
+      - --n-gpu-layers
+      - "999"
+      - --cache-type-k
+      # La caché Q4 reduce la VRAM sin descargar el modelo completo a RAM.
+      - q4_0
+      - --cache-type-v
+      - q4_0
+      - --flash-attn
+      - on
+      - --reasoning
+      - off
+    volumes:
+      - /srv/ai-models/gguf:/models:ro
+    ports:
+      - "3003:3003"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://127.0.0.1:3003/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      - llama-network
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: open-webui-sglang
+    restart: unless-stopped
+    ports:
+      - "3001:8080"
+    volumes:
+      - openwebui_sglang_storage:/app/backend/data
+    environment:
+      # El nombre del servicio "gemma" se resuelve dentro de la red Docker.
+      - OPENAI_API_BASE_URL=http://gemma:3003/v1
+      - OPENAI_API_KEY=none
+      - WEBUI_AUTH=True
+      - ENABLE_SIGNUP=True
+      - SHOW_GENERATION_DETAILS=True
+    depends_on:
+      gemma:
+        # No inicia Open WebUI hasta que Gemma esté listo.
+        condition: service_healthy
+    networks:
+      - llama-network
+
+networks:
+  # Red privada para que Open WebUI alcance llama.cpp por nombre de servicio.
+  llama-network:
+    driver: bridge
+
+volumes:
+  # Reutiliza el volumen de la instalación anterior de Open WebUI.
+  openwebui_sglang_storage:
+    external: true
+    name: sglang_openwebui_sglang_storage

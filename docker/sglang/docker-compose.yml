@@ -1,16 +1,15 @@
 services:
   # ==========================================================================
-  # Motor de inferencia SGLang (Alternativa de alto rendimiento a vLLM)
-  # Destaca por RadixAttention (reutilización automática de caché KV / prefijos)
+  # Motor principal: Gemma 4 26B A4B (MoE) cuantificado a 4 bits en SGLang
   # ==========================================================================
-  sglang:
+  sglang-gemma:
     image: lmsysorg/sglang:latest
-    container_name: sglang-backend
+    container_name: sglang-gemma4-26b
     restart: unless-stopped
     # Permite compartir memoria entre procesos del host y el contenedor (crítico para PyTorch/CUDA)
     ipc: host
     volumes:
-      # Reutiliza la misma carpeta local de modelos de Hugging Face que vLLM
+      # Reutiliza la misma carpeta local de modelos de Hugging Face
       - /srv/ai-models/huggingface:/root/.cache/huggingface
     deploy:
       resources:
@@ -21,7 +20,7 @@ services:
               count: 1
               capabilities: [gpu]
     ports:
-      # Puerto por defecto de la API de SGLang (compatible con el estándar OpenAI)
+      # Puerto de la API de Gemma 4 (compatible con OpenAI)
       - "30000:30000"
     env_file:
       # Carga el archivo .env tanto si las carpetas están directamente en ~/ como dentro de docker/
@@ -32,23 +31,25 @@ services:
     environment:
       # Evita la fragmentación de VRAM reservando bloques dinámicos en CUDA
       - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-    # Uso de lista en command para permitir documentar cada argumento individualmente
+      # Necesario si google/gemma-4-26B-A4B-it requiere aceptar licencia en Hugging Face
+      - HF_TOKEN=${HF_TOKEN:-}
     command: [
       "python3", "-m", "sglang.launch_server",
-      "--model-path", "Qwen/Qwen2.5-7B-Instruct-AWQ", # Modelo a cargar (o ruta local en caché)
-      "--quantization", "awq",                        # Cuantización a 4 bits (opcional, quitar si el modelo es FP16/BF16)
-      "--host", "0.0.0.0",                            # Escuchar en todas las interfaces de red del contenedor
-      "--port", "30000",                              # Puerto interno del servidor de inferencia
-      "--mem-fraction-static", "0.85",                # Fracción de VRAM para pesos + caché KV (equivalente a --gpu-memory-utilization en vLLM)
-      "--context-length", "8192",                     # Longitud máxima de contexto en tokens (equivalente a --max-model-len)
-      "--trust-remote-code",                          # Permite ejecutar código personalizado del repositorio del modelo
-      "--tool-call-parser", "qwen25",                 # Habilita el soporte nativo de herramientas (Tool Calling / Function Calling)
-      "--disable-cuda-graph"                          # Evita bloqueos al compilar CUDA graphs en GPU Blackwell (RTX 5070 Ti)
+      "--model-path", "cyankiwi/gemma-4-26B-A4B-it-AWQ-4bit", # Gemma 4 26B A4B ya cuantificado a 4 bits
+      "--quantization", "compressed-tensors",                  # Usa el formato real del repositorio sin Marlin
+      "--kv-cache-dtype", "fp8_e4m3",                          # Reduce a la mitad la VRAM de la caché KV para 8K
+      "--host", "0.0.0.0",
+      "--port", "30000",
+      "--mem-fraction-static", "0.88",                         # ~88% de la RTX 5070 Ti (16 GB) para pesos + caché KV
+      "--cpu-offload-gb", "4",                                 # Mueve 4 GiB de pesos a RAM para liberar VRAM
+      "--context-length", "8192",                              # Contexto máximo de 8K tokens
+      "--max-running-requests", "1",                           # Minimiza memoria de activaciones para que entre en 16 GB
+      "--trust-remote-code",
+      "--disable-cuda-graph"                                   # Evita bloqueos al compilar CUDA graphs en GPU Blackwell (RTX 5070 Ti)
     ]
     logging:
       driver: "json-file"
       options:
-        # Limita el tamaño de los logs para evitar llenar el disco del servidor
         max-size: "50m"
         max-file: "3"
     networks:
@@ -69,8 +70,7 @@ services:
       - openwebui_sglang_storage:/app/backend/data
     environment:
       # Conecta Open WebUI al backend de SGLang usando su endpoint compatible con OpenAI
-      - OPENAI_API_BASE_URL=http://sglang:30000/v1
-      # SGLang no requiere API Key por defecto, pero el cliente exige un valor no vacío
+      - OPENAI_API_BASE_URL=http://sglang-gemma:30000/v1
       - OPENAI_API_KEY=none
       # Activa el sistema de autenticación y permite el registro de nuevos usuarios
       - WEBUI_AUTH=True
@@ -78,7 +78,7 @@ services:
       # Muestra estadísticas detalladas (tokens/s, latencia TTFT) al final de cada respuesta
       - SHOW_GENERATION_DETAILS=True
     depends_on:
-      - sglang
+      - sglang-gemma
     networks:
       - ai-network
 

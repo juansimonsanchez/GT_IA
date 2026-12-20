@@ -28,9 +28,13 @@ Algunos modelos alojados en Hugging Face (como la familia *Gemma* o *Llama*) req
 
 | Carpeta | Motor | Modelo por Defecto | Puerto API (Host) | Puerto Open WebUI | Caché en Host |
 | :--- | :--- | :--- | :---: | :---: | :--- |
-| [`Ollama/`](./Ollama) | **Ollama** | Gestión dinámica (`GGUF`) | `11434` | `3000` | `/srv/ai-models/ollama` |
+| [`Ollama/`](./Ollama) | **Ollama** | Gestión dinámica (`GGUF`, `gemma4:26b-iq4xs`) | `11434` | `3000` | `/srv/ai-models/ollama` |
 | [`vLLM/`](./vLLM) | **vLLM** | `Qwen/Qwen2.5-7B-Instruct-AWQ` | `8000` | `3000` | `/srv/ai-models/huggingface` |
-| [`sglang/`](./sglang) | **SGLang** | `Qwen/Qwen2.5-7B-Instruct-AWQ` | `30000` | `3001` | `/srv/ai-models/huggingface` |
+| [`sglang/`](./sglang) | **SGLang** | `cyankiwi/gemma-4-26B-A4B-it-AWQ-4bit` | `30000` | `3001` | `/srv/ai-models/huggingface` |
+| [`SGlang-Llama/`](./SGlang-Llama) | **SGLang + llama.cpp + LiteLLM** | Gemma 4 26B A4B + Qwen2.5-Coder 1.5B + `bge-m3` ([guía](./SGlang-Llama/despliegue-stack-ia-produccion.md)) | `4000` | `3000` | `/srv/ai-models` |
+| [`llama-cpp/`](./llama-cpp) | **llama.cpp** | Qwen2.5-Coder 1.5B + Gemma 4 26B-A4B ([guía](./llama-cpp/README.md)) | `3002` / `3003` | `3001` | `/srv/ai-models/gguf` |
+| [`LMDeploy/`](./LMDeploy) | **LMDeploy** | `Qwen/Qwen2.5-7B-Instruct-AWQ` | `23333` | `3002` | `/srv/ai-models/huggingface` |
+| [`tensorRT/`](./tensorRT) | **TensorRT-LLM** | `nvidia/Qwen3-8B-FP8` (vía `.env`) | `8000` | `3000` | `/srv/ai-models/huggingface`, `/srv/ai-models/tensorrt-llm` |
 | [`Qwen2.5-7B/`](./Qwen2.5-7B) | **vLLM** | `Qwen/Qwen2.5-VL-7B-Instruct-AWQ` | `8000` | `3000` | `/srv/ai-models/huggingface` |
 | [`Gemma4-e4b-it/`](./Gemma4-e4b-it) | **vLLM** | `google/gemma-4-e4b-it` | `8000` | `3000` | `/srv/ai-models/huggingface` |
 

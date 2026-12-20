@@ -2,3 +2,6 @@
 .env
 **/.env
 
+# Archivos de respaldo temporales
+*.bak
+
