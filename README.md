@@ -9,72 +9,95 @@ Desplegar, securizar y documentar una infraestructura de **Inteligencia Artifici
 ### ¿Por qué IA local en el centro?
 
 * **Privacidad y RGPD:** Consultas, código y datos quedan confinados en la red local del centro.
-
 * **Equidad y Sostenibilidad:** Acceso sin suscripciones de pago ni coste por token para todo el alumnado.
-
-* **Perfil Técnico Profesional:** El alumnado pasa de ser usuario pasivo de un chatbot a utilizar servicios de inferencia y consumir APIs locales estandarizadas.
+* **Perfil Técnico Profesional:** El alumnado pasa de ser usuario pasivo de un chatbot a desplegar servicios de inferencia y consumir APIs locales estandarizadas.
 
 ## Stack Tecnológico y Arquitectura
 
-* **SO Host:** Linux (Ubuntu Server / Debian) con drivers NVIDIA + CUDA 12.6.
-
-* **Motores de Inferencia:** `vLLM`, `SGLang`, `Ollama`, `llama.cpp`, `LMDeploy`, `TensorRT-LLM` (junto con `LiteLLM` como API Gateway en el stack de producción).
-
+* **SO Host:** Linux (Ubuntu Server / Debian) con drivers NVIDIA y soporte CUDA (`12.6` / `12.8` / `13`).
+* **Motores de Inferencia:** `Ollama`, `vLLM`, `SGLang`, `llama.cpp`, `LMDeploy` y `TensorRT-LLM`.
+* **API Gateway:** [LiteLLM](https://github.com/BerriAI/litellm) (proxy único con claves por usuario, cuotas y métricas en el stack de producción).
 * **Orquestación:** Docker y Docker Compose (`nvidia-container-toolkit`).
-
-* **Interfaz de Usuario / RAG:** [OpenWebUI](https://github.com/open-webui/open-webui) con base de conocimiento integrada.
-
-* **Modelos Evaluados:** Familias abiertas y multimodales  en versiones densas y cuantizadas (AWQ 4-bit, GGUF).
-
-* **APIs:** Interfaz compatible con OpenAI y Hugging Face.
+* **Interfaz de Usuario y RAG:** [Open WebUI](https://github.com/open-webui/open-webui) con `PostgreSQL`, `Qdrant` y embeddings locales `BAAI/bge-m3`.
+* **Integración en IDE:** Extensión [Continue](https://www.continue.dev/) en VS Code para chat y autocompletado local.
+* **Modelos Evaluados:** Familias abiertas y multimodales (Gemma 4, Qwen 2.5 / 3 / 3.5 / 3.8, DeepSeek-Coder, GPT-OSS) en versiones cuantizadas (`AWQ 4-bit`, `GPTQ INT4`, `FP8`, `GGUF`).
+* **APIs:** Interfaz compatible con el estándar OpenAI y descarga desde Hugging Face.
 
 ## Estructura del Repositorio
 
-```
+```text
 ├── docker/
-│   ├── README.md                # Guía para levantar, parar y probar los distintos motores y modelos
-│   ├── Ollama/                  # Docker compose para levantar OpenWebUI + Ollama (prueba de motores y modelos)
-│   ├── vLLM/                    # Docker compose para levantar OpenWebUI + vLLM (prueba de motores)
-│   ├── sglang/                  # Docker compose para levantar OpenWebUI + SGLang (Gemma 4 26B A4B)
-│   ├── SGlang-Llama/            # Stack de producción: SGLang + llama.cpp + LiteLLM + PostgreSQL + Qdrant + OpenWebUI
-│   ├── llama-cpp/               # Docker compose para llama.cpp (autocompletado + Gemma) + OpenWebUI
-│   ├── LMDeploy/                # Docker compose para OpenWebUI + LMDeploy (TurboMind)
-│   ├── tensorRT/                # Docker compose para TensorRT-LLM + OpenWebUI
-│   ├── Gemma4-e4b-it/           # Docker compose para levantar OpenWebUI + vLLM + Gemma4 (pruebas de modelos)
-│   └── Qwen2.5-7B/              # Docker compose para levantar OpenWebUI + vLLM + Qwen2.5 (pruebas de modelos)
+│   ├── README.md                                  # Guía comparativa y despliegue de motores
+│   ├── Ollama/                                    # Docker Compose: Ollama + warmup + Open WebUI
+│   ├── vLLM/                                      # Docker Compose: vLLM (Qwen2.5-7B-AWQ) + Open WebUI
+│   ├── sglang/                                    # Docker Compose: SGLang (Gemma 4 26B A4B) + Open WebUI
+│   ├── SGlang-Llama/                              # Stack de producción: SGLang + llama.cpp + LiteLLM + PostgreSQL + Qdrant + Open WebUI
+│   ├── llama-cpp/                                 # Docker Compose: llama.cpp (autocompletado + Gemma 4) + Open WebUI
+│   ├── LMDeploy/                                  # Docker Compose: LMDeploy (TurboMind) + Open WebUI
+│   ├── tensorRT/                                  # Docker Compose: TensorRT-LLM + Open WebUI
+│   ├── Gemma4-e4b-it/                             # Docker Compose: vLLM + Gemma 4 E4B (multimodal) + Open WebUI
+│   └── Qwen2.5-7B/                                # Docker Compose: vLLM + Qwen2.5-VL-7B + Open WebUI
 ├── benchmark/
-│   ├── benchmark.sh             # Script de estrés para medir latencia (TTFT) y tokens/s
-│   ├── benchmark_ollama_modelos.sh # Benchmark automatizado para comparar modelos en Ollama
-│   └── resultados/              # Logs e informes comparativos de rendimiento y consumo de VRAM
+│   ├── benchmark.sh                               # Script de estrés universal para APIs OpenAI (TTFT, ITL, TPS)
+│   ├── benchmark_ollama_modelos.sh                # Benchmark automatizado de los 16 prompts en Ollama
+│   └── resultados/
+│       ├── Benchmark y Evaluación de Modelos Locales de IA.md  # Batería de 16 prompts y respuestas de referencia
+│       └── *.txt                                  # Salidas completas de las 12 pruebas de modelos en texto plano
 ├── docs/
-│   ├── guia_instalacion.md      # Puesta en producción y configuración de drivers/Docker
-│   ├── securizacion_backups.md  # Políticas de acceso, red local, firewall y copias
-│   └── catalogo_modelos.md      # Evaluación crítica (precisión en Bash/SQL/código vs alucinaciones)
-├── practicas_aula/
-│   ├── asir_smr/                # Por ejemplo: Monitorización (nvidia-smi), logs, cuellos de botella y Docker
-│   ├── dam_daw/                 # Por ejemplo: Integración de API local en Python/Java/PHP y consultas SQL
-│   └── ciberseguridad/          # Por ejemplo: Auditoría, prompts estructurados y análisis de seguridad
-├── prompts/                     # Banco de prompts técnicos y pruebas para RAG
-├── .env.example                 # Plantilla de variables de entorno comunes (ej. HF_TOKEN)
-└── README.md                    # Este documento
+│   ├── 01-introduccion-ia-local.md                # Fundamentos de IA generativa e infraestructura local
+│   ├── 02-fase-pruebas-motores.md                 # Registro de pruebas de motores (unitarias y concurrencia)
+│   ├── 03-instalacion-gestion-lmdeploy.md         # Instalación nativa y servicio systemd de LMDeploy (Blackwell)
+│   ├── 04-informe-rendimiento-motores.md          # Informe comparativo: Ollama, vLLM, SGLang, LMDeploy y TRT-LLM
+│   ├── 05-informe-rendimiento-ollama.md           # Rendimiento, prefill y contexto largo en Ollama (RTX 5060 Ti)
+│   ├── 06-fase-pruebas-modelos.md                 # Guía y criterios de la fase de pruebas de modelos
+│   ├── 07-informe-evaluacion-modelos.md           # Evaluación comparativa de 10 modelos sobre 16 prompts
+│   ├── 08-ollama-portatil.md                      # Configuración Ollama portátil y comandos de operación
+│   └── img/                                       # Imágenes y gráficas referenciadas desde docs/
+├── .env.example                                   # Plantilla de variables de entorno comunes (HF_TOKEN)
+├── .gitignore                                     # Excluye archivos .env con credenciales y respaldos .bak
+└── README.md                                      # Este documento
 ```
 
-> Para instrucciones detalladas sobre cómo levantar, detener y evaluar el rendimiento de cada motor de inferencia (`Ollama`, `vLLM`, `SGLang`), consulta la [Guía de Despliegue en `docker/README.md`](docker/README.md).
+## Documentación del Proyecto
 
-Para la prueba de modelos, se recomendable utilizar OpenWebUI. Desde su interfaz es fácil descargar un modelo para pruebas. Serán modelos densos, pero luego seguramente utilizaremos una versión cuantificada.
+### Documentos técnicos y de evaluación (`docs/`)
+
+| Orden | Documento | Contenido |
+| :---: | :--- | :--- |
+| 01 | [Introducción a la IA Local](docs/01-introduccion-ia-local.md) | Conceptos clave de IA generativa, cuantización, hardware y software necesario. |
+| 02 | [Fase de Pruebas de Motores](docs/02-fase-pruebas-motores.md) | Comandos, despliegue y resultados en bruto de las pruebas unitarias y de concurrencia. |
+| 03 | [Instalación y Gestión de LMDeploy](docs/03-instalacion-gestion-lmdeploy.md) | Instalación nativa con PyTorch `cu128` (`sm_120` Blackwell), benchmarks y servicio `systemd`. |
+| 04 | [Informe de Rendimiento de Motores](docs/04-informe-rendimiento-motores.md) | Comparativa de Ollama, vLLM, SGLang, LMDeploy y TRT-LLM (1 y 30 usuarios concurrentes). |
+| 05 | [Informe de Rendimiento en Ollama](docs/05-informe-rendimiento-ollama.md) | Velocidad de generación, *prefill* y contexto largo (`gemma4:12b`, `gpt-oss:20b`, `deepseek-r1:14b`). |
+| 06 | [Fase de Pruebas de Modelos](docs/06-fase-pruebas-modelos.md) | Metodología, selección por VRAM y categorías de modelos evaluados. |
+| 07 | [Informe de Evaluación de Modelos](docs/07-informe-evaluacion-modelos.md) | Resultados globales, gráficas y auditoría individual de los 10 modelos evaluados en los 16 prompts. |
+| 08 | [Ollama Portátil](docs/08-ollama-portatil.md) | Docker Compose con `ollama-warmup` y guía rápida de comandos de operación y monitorización. |
+
+### Guías de despliegue y benchmarks
+
+* **Motores en Docker:** [Guía de Despliegue en `docker/README.md`](docker/README.md) (resumen de puertos, rutas de modelos y ejecución).
+* **Stack de producción completo:** [Despliegue de Stack IA en Producción (`docker/SGlang-Llama`)](docker/SGlang-Llama/despliegue-stack-ia-produccion.md) (`SGLang` + `llama.cpp` + `LiteLLM` + `PostgreSQL` + `Qdrant` + `Open WebUI`).
+* **Despliegue `llama.cpp` + Continue:** [Guía `docker/llama-cpp/README.md`](docker/llama-cpp/README.md) (autocompletado y chat local desde VS Code).
+* **Batería de prompts y referencia:** [Benchmark y Evaluación de Modelos Locales de IA](benchmark/resultados/Benchmark%20y%20Evaluaci%C3%B3n%20de%20Modelos%20Locales%20de%20IA.md) (16 prompts técnicos y didácticos evaluados; salidas individuales en `benchmark/resultados/*.txt`).
+
+## Seguridad y Variables de Entorno
+
+* Los archivos `.env` con credenciales reales (`HF_TOKEN`, contraseñas de PostgreSQL, claves de LiteLLM) **nunca se suben al repositorio** (excluidos en `.gitignore`).
+* Usa las plantillas [`.env.example`](.env.example), [`docker/SGlang-Llama/.env.example`](docker/SGlang-Llama/.env.example) y [`docker/tensorRT/.env.example`](docker/tensorRT/.env.example) como punto de partida.
 
 ## Aplicación Didáctica en Ciclos Formativos
 
-| Ciclo | Enfoque Principal en el Aula | 
-| ----- | ----- | 
-| **SMR / ASIR** | Despliegue de contenedores, logs, monitorización de GPU/VRAM con `nvidia-smi`, reglas de cortafuegos  | 
-| **DAM / DAW** | Consumo de la API local desde código (Python, Java, PHP), optimización de consultas SQL complejas y depuración guiada sin conexión externa. | 
-| **Ciberseguridad** | Consumo de la API local desde código (Python, Java, PHP) | 
+El siguiente paso del proyecto prevé incorporar prácticas guiadas de aula y un banco específico de prompts para cada ciclo:
+
+| Ciclo | Enfoque Principal en el Aula |
+| --- | --- |
+| **SMR / ASIR** | Despliegue de contenedores, logs, monitorización de GPU/VRAM con `nvidia-smi`, servicios `systemd` y reglas de cortafuegos. |
+| **DAM / DAW** | Consumo de la API local desde código (Python, Java, PHP), autocompletado en VS Code, optimización SQL y depuración sin conexión externa. |
+| **Ciberseguridad** | Auditoría de código y logs, prompts estructurados y despliegue seguro en red local. |
 
 * **Asesoría de Referencia:** Centro del Profesorado (CEP) de Almería.
 
 ## Licencias
 
-* **Código fuente y scripts** (`docker-compose.yml`, scripts `.sh`, código de clientes): Licencia [MIT](LICENSE-CODE).
-
-* **Materiales educativos y documentación** (guías, situaciones de aprendizaje, catálogos): Licencia [Creative Commons Reconocimiento-CompartirIgual 4.0 Internacional (CC BY-SA 4.0)](LICENSE-DOCS).
+* **Código fuente y scripts** (`docker-compose.yml`, scripts `.sh`, código de clientes): Licencia MIT.
+* **Materiales educativos y documentación** (guías, informes, evaluaciones): Licencia Creative Commons Reconocimiento-CompartirIgual 4.0 Internacional (CC BY-SA 4.0).
