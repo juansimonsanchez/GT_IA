@@ -1,0 +1,1499 @@
+================================================================================
+BENCHMARK OLLAMA - MODELO: gpt-oss:20b
+================================================================================
+Fecha inicio    : 2026-11-27 11:53:29
+URL Ollama      : http://localhost:11434
+Parámetros      : temperature=0.2 | think=false | num_ctx=8196 | num_predict=sin límite (hasta num_ctx)
+Modelo          : familia=gpt-oss | parámetros=20.9B | quant=MXFP4 | tamaño=12.85 GB
+Capacidades     : completion, tools, thinking (thinking values=['low', 'medium', 'high'])
+Aviso thinking  : Este modelo no admite desactivar thinking nativamente (values=['low', 'medium', 'high']); se envió think=false en la petición.
+================================================================================
+
+--------------------------------------------------------------------------------
+PROMPT 1/16: Python (Algoritmia, Concurrencia y Manejo de Errores)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=82.01s (carga=17.90s) | TTFT=70.50s | prompt_tokens=218 | gen_tokens=2154 | velocidad=38.15 tok/s | thinking_recibido=7643 chars
+
+[Respuesta]
+```python
+import asyncio
+import logging
+from typing import List, Optional
+
+import httpx
+
+
+async def fetch_url(
+    url: str, semaphore: asyncio.Semaphore, client: httpx.AsyncClient
+) -> Optional[int]:
+    backoff = 1.0
+    for attempt in range(1, 4):
+        try:
+            async with semaphore:
+                response = await asyncio.wait_for(client.get(url), timeout=3.0)
+            if response.status_code in (429, 503):
+                if attempt == 3:
+                    logging.error(
+                        f"URL {url} failed after {attempt} attempts with status {response.status_code}"
+                    )
+                    return None
+                logging.warning(
+                    f"URL {url} returned {response.status_code}. Retrying in {backoff}s (attempt {attempt})"
+                )
+                await asyncio.sleep(backoff)
+                backoff *= 2
+                continue
+            return response.status_code
+        except asyncio.TimeoutError:
+            logging.error(f"Timeout while fetching {url} on attempt {attempt}")
+            return None
+        except httpx.RequestError as exc:
+            logging.error(f"Request error for {url} on attempt {attempt}: {exc}")
+            return None
+    return None
+
+
+async def main() -> None:
+    urls: List[str] = [
+        f"https://httpbin.org/status/{200 if i % 10 else 429}" for i in range(50)
+    ]
+    semaphore = asyncio.Semaphore(5)
+    async with httpx.AsyncClient() as client:
+        tasks = [fetch_url(url, semaphore, client) for url in urls]
+        results = await asyncio.gather(*tasks)
+    for url, status in zip(urls, results):
+        if status is not None:
+            logging.info(f"Fetched {url} with status {status}")
+        else:
+            logging.info(f"Failed to fetch {url}")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s:%(message)s"
+    )
+    asyncio.run(main())
+```
+
+--------------------------------------------------------------------------------
+PROMPT 2/16: Java (Depuración y Concurrencia/Memoria)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=30.80s (carga=0.00s) | TTFT=7.27s | prompt_tokens=245 | gen_tokens=1144 | velocidad=37.90 tok/s | thinking_recibido=1179 chars
+
+[Respuesta]
+**Problemas críticos (ordenados por gravedad)**  
+
+| # | Problema | Causa de fallo | Excepción / comportamiento anómalo |
+|---|----------|----------------|-------------------------------------|
+| 1 | **Concurrencia** – `HashMap` estático y no sincronizado. | En un entorno multihilo, dos o más hilos pueden entrar simultáneamente en el `if (!cache.containsKey(key))`, leer el mismo archivo y escribir en el mapa al mismo tiempo, provocando *race conditions* y, en el peor de los casos, corrupción interna del `HashMap` que puede lanzar `ConcurrentModificationException` o incluso dejar el mapa en un estado inconsistente. | `ConcurrentModificationException`, datos corruptos, pérdida de entradas. |
+| 2 | **Gestión de recursos** – `BufferedReader` nunca se cierra. | Cada llamada que no encuentra la clave abre un `FileReader` y un `BufferedReader` que permanece abierto hasta que el GC lo recoja. Bajo alta carga, se pueden agotar los descriptores de archivos y el proceso se quedará sin capacidad para abrir nuevos archivos. | `IOException: Too many open files`, bloqueo de recursos, caída del servicio. |
+| 3 | **Lógica de lectura** – Se lee **solo la primera línea** del archivo. | Si el archivo contiene más de una línea, el contenido cacheado será incompleto. Además, si el archivo está vacío, `readLine()` devuelve `null` y se almacena `null` en el mapa, lo que puede provocar `NullPointerException` en cualquier consumidor que espere una cadena válida. | `NullPointerException`, datos incompletos, comportamiento inesperado de la aplicación. |
+
+---
+
+## Refactorización recomendada
+
+```java
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+
+public class CacheManager {
+
+    // 1. Uso de ConcurrentHashMap para evitar problemas de concurrencia
+    private static final ConcurrentMap<String, String> cache = new ConcurrentHashMap<>();
+
+    /**
+     * Devuelve el contenido cacheado asociado a {@code key}. Si la clave no está
+     * presente, lee todo el archivo indicado por {@code filePath}, lo almacena
+     * en el cache y lo devuelve.
+     *
+     * @param key      la clave de búsqueda
+     * @param filePath ruta al archivo que se debe leer si la clave no está cacheada
+     * @return contenido completo del archivo (puede ser una cadena vacía)
+     * @throws IOException si ocurre un error de I/O al leer el archivo
+     */
+    public String getOrLoad(String key, Path filePath) throws IOException {
+        // 2. Uso de computeIfAbsent para garantizar que la carga sea atómica
+        return cache.computeIfAbsent(key, k -> {
+            try {
+                // 3. Lectura completa del archivo con try‑with‑resources
+                return Files.readString(filePath);
+            } catch (IOException e) {
+                // Se propaga la excepción para que el llamador la maneje
+                throw new RuntimeException("Error leyendo archivo: " + filePath, e);
+            }
+        });
+    }
+}
+```
+
+### Detalles del refactor
+
+1. **ConcurrentHashMap**  
+   - Garantiza que las operaciones de lectura/escritura sean seguras entre hilos.  
+   - `computeIfAbsent` asegura que la carga del archivo sea **atómica**: solo un hilo realizará la lectura y la inserción, los demás esperarán el resultado.
+
+2. **try‑with‑resources / Files.readString**  
+   - `Files.readString` abre y cierra automáticamente el `BufferedReader`.  
+   - Evita fugas de descriptores de archivos y simplifica el código.
+
+3. **Lectura completa del archivo**  
+   - Se lee todo el contenido del archivo, no solo la primera línea.  
+   - Se devuelve una cadena vacía si el archivo está vacío, evitando `null` en el cache.
+
+Con esta refactorización, el `CacheManager` es seguro para producción bajo alta carga, evita fugas de recursos y garantiza que el contenido cacheado sea correcto y completo.
+
+--------------------------------------------------------------------------------
+PROMPT 3/16: HTML5 y CSS3 Moderno (Maquetación y Semántica)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=70.16s (carga=0.00s) | TTFT=51.78s | prompt_tokens=239 | gen_tokens=2648 | velocidad=38.06 tok/s | thinking_recibido=7091 chars
+
+[Respuesta]
+```html
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Dashboard de Servidores</title>
+<style>
+:root{
+  --bg:#f9f9f9;
+  --card-bg:#fff;
+  --border:#ddd;
+  --error-border:#ff4d4d;
+  --text:#222;
+  --accent:#4caf50;
+  --error-accent:#ff4d4d;
+  --font:1rem/1.5 'Segoe UI', Tahoma, sans-serif;
+}
+
+body{
+  margin:0;
+  font:var(--font);
+  background:var(--bg);
+  color:var(--text);
+  display:flex;
+  justify-content:center;
+  padding:2rem;
+}
+
+main{max-width:1200px;width:100%;}
+
+.dashboard{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(280px,1fr));
+  gap:1.5rem;
+}
+
+article{
+  background:var(--card-bg);
+  border:2px solid var(--border);
+  border-radius:8px;
+  padding:1rem;
+  transition:border-color .3s;
+}
+
+article:has(.status-error){
+  border-color:var(--error-border);
+}
+
+header{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  margin-bottom:1rem;
+}
+
+header h2{margin:0;font-size:1.25rem;}
+
+.status{
+  padding:.25rem .5rem;
+  border-radius:4px;
+  font-size:.85rem;
+  color:#fff;
+}
+
+.status-ok{background:var(--accent);}
+.status-error{background:var(--error-accent);}
+
+section.metrics{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:.5rem;
+}
+
+.metric{font-size:.9rem;}
+.metric span{font-weight:bold;}
+</style>
+</head>
+<body>
+<main>
+  <section class="dashboard">
+    <article>
+      <header>
+        <h2>Servidor 1</h2>
+        <span class="status status-ok">OK</span>
+      </header>
+      <section class="metrics">
+        <p class="metric">CPU: <span>35%</span></p>
+        <p class="metric">RAM: <span>58%</span></p>
+      </section>
+    </article>
+
+    <article>
+      <header>
+        <h2>Servidor 2</h2>
+        <span class="status status-ok">OK</span>
+      </header>
+      <section class="metrics">
+        <p class="metric">CPU: <span>22%</span></p>
+        <p class="metric">RAM: <span>47%</span></p>
+      </section>
+    </article>
+
+    <article>
+      <header>
+        <h2>Servidor 3</h2>
+        <span class="status status-error">ERROR</span>
+      </header>
+      <section class="metrics">
+        <p class="metric">CPU: <span>N/A</span></p>
+        <p class="metric">RAM: <span>N/A</span></p>
+      </section>
+    </article>
+  </section>
+</main>
+</body>
+</html>
+```
+
+--------------------------------------------------------------------------------
+PROMPT 4/16: Scripting en Linux / Bash (Automatización y Seguridad)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=87.52s (carga=0.00s) | TTFT=59.53s | prompt_tokens=193 | gen_tokens=3257 | velocidad=37.47 tok/s | thinking_recibido=8606 chars
+
+[Respuesta]
+```bash
+#!/usr/bin/env bash
+#
+#  Incremental backup of /var/www/html to /mnt/backups
+#
+#  Requirements:
+#   • Strict mode (set -euo pipefail)
+#   • Verify /mnt/backups is a mountpoint and has ≥ 5 GB free
+#   • Exclude directories named cache or node_modules
+#   • Delete backups older than 14 days (handle paths with spaces)
+#   • Log errors to syslog via logger
+#
+#  Usage:  sudo ./backup.sh
+#
+#  Author: <your‑name>
+#  Date:   <date>
+#
+
+set -euo pipefail
+
+# ------------------------------------------------------------------
+# Configuration
+# ------------------------------------------------------------------
+SRC_DIR="/var/www/html/"          # trailing slash copies contents only
+DEST_ROOT="/mnt/backups"
+MIN_FREE_GB=5
+EXCLUDE_PATTERNS=(
+    "*/cache/"
+    "*/node_modules/"
+)
+
+# ------------------------------------------------------------------
+# Helper functions
+# ------------------------------------------------------------------
+log_error() {
+    # Log an error message to syslog (user.err priority)
+    logger -p user.err "$1"
+}
+
+check_mountpoint() {
+    if ! mountpoint -q "$DEST_ROOT"; then
+        log_error "Backup aborted: $DEST_ROOT is not a mountpoint."
+        exit 1
+    fi
+}
+
+check_free_space() {
+    # df -k returns free space in 1‑k blocks
+    local free_kb
+    free_kb=$(df -k "$DEST_ROOT" | tail -1 | awk '{print $4}')
+    local required_kb=$((MIN_FREE_GB * 1024 * 1024))
+
+    if (( free_kb < required_kb )); then
+        log_error "Backup aborted: $DEST_ROOT has less than $MIN_FREE_GB GB free."
+        exit 1
+    fi
+}
+
+find_latest_backup() {
+    # Return the most recent backup directory or empty string
+    local latest
+    latest=$(ls -1dt "$DEST_ROOT"/backup-* 2>/dev/null | head -n 1)
+    echo "$latest"
+}
+
+delete_old_backups() {
+    # Remove backup directories older than 14 days
+    find "$DEST_ROOT" -maxdepth 1 -mindepth 1 -type d -mtime +14 -print0 |
+        while IFS= read -r -d '' dir; do
+            rm -rf "$dir"
+        done
+}
+
+# ------------------------------------------------------------------
+# Main script
+# ------------------------------------------------------------------
+main() {
+    # Ensure script is run as root
+    if [[ $EUID -ne 0 ]]; then
+        echo "Error: This script must be run as root." >&2
+        exit 1
+    fi
+
+    check_mountpoint
+    check_free_space
+
+    # Create destination directory with timestamp
+    local timestamp
+    timestamp=$(date +%Y%m%d-%H%M%S)
+    local dest_dir="$DEST_ROOT/backup-$timestamp"
+    mkdir -p "$dest_dir"
+
+    # Find previous backup for incremental link-dest
+    local prev_backup
+    prev_backup=$(find_latest_backup)
+
+    # Build rsync command
+    local rsync_cmd=(rsync -a --delete)
+    for pattern in "${EXCLUDE_PATTERNS[@]}"; do
+        rsync_cmd+=(--exclude="$pattern")
+    done
+
+    if [[ -n $prev_backup ]]; then
+        rsync_cmd+=(--link-dest="$prev_backup")
+    fi
+
+    rsync_cmd+=("$SRC_DIR" "$dest_dir")
+
+    # Execute rsync
+    "${rsync_cmd[@]}"
+
+    # Clean up old backups
+    delete_old_backups
+}
+
+# Execute
+main
+```
+
+### Explicación rápida
+
+| Paso | Qué hace | Por qué es importante |
+|------|----------|-----------------------|
+| `set -euo pipefail` | Activa modo estricto | Evita que el script continúe con errores silenciosos. |
+| `check_mountpoint` | Comprueba que `/mnt/backups` es un punto de montaje | Evita escribir en un directorio que no es un disco real. |
+| `check_free_space` | Verifica que haya ≥ 5 GB libres | Previene que la copia se interrumpa por falta de espacio. |
+| `EXCLUDE_PATTERNS` | `cache/` y `node_modules/` | Evita copiar archivos innecesarios y reduce el tamaño del backup. |
+| `--link-dest` | Enlaza archivos sin cambios | Implementa backups incrementales con enlaces duros. |
+| `delete_old_backups` | Elimina directorios > 14 días | Mantiene el espacio de backup bajo control. |
+| `logger` | Registra errores en syslog | Permite auditoría y monitoreo centralizado. |
+
+El script está pensado para ejecutarse automáticamente (por ejemplo, con `cron`) y se puede adaptar fácilmente a otras rutas o políticas de retención.
+
+--------------------------------------------------------------------------------
+PROMPT 5/16: MySQL 8.x (Optimización de Consultas e Índices)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=110.80s (carga=0.00s) | TTFT=86.68s | prompt_tokens=285 | gen_tokens=4177 | velocidad=37.92 tok/s | thinking_recibido=13748 chars
+
+[Respuesta]
+## 1. ¿Por qué MySQL no usa `idx_fecha`?
+
+```sql
+WHERE YEAR(fecha_acceso) = 2026
+  AND MONTH(fecha_acceso) = 10
+```
+
+En la cláusula `WHERE` se aplican **funciones** (`YEAR()`, `MONTH()`) sobre la columna `fecha_acceso`.  
+Cuando una columna se transforma con una función, el valor que se compara ya no es el valor original de la columna, sino el resultado de la función.  
+
+El motor de MySQL no puede usar un índice sobre `fecha_acceso` porque el índice contiene los valores *crudos* de la columna, no los valores transformados por `YEAR()` o `MONTH()`.  
+Para que el índice sea útil la condición debe ser **SARGable** (Search‑Argumentable), es decir, debe poder evaluarse directamente sobre el valor almacenado en el índice.
+
+> **Resultado**: `idx_fecha` queda ignorado y MySQL hace un *full‑table scan* (o un scan del índice completo) para filtrar las filas.
+
+---
+
+## 2. Reescribir la consulta para que sea SARGable
+
+La forma más sencilla de convertir la condición en SARGable es usar un rango de fechas explícito:
+
+```sql
+SELECT usuario_id,
+       COUNT(*) AS intentos
+FROM   registros_acceso
+WHERE  fecha_acceso >= '2026-10-01 00:00:00'
+  AND  fecha_acceso <  '2026-11-01 00:00:00'
+  AND  estado = 'FAIL'
+GROUP BY usuario_id
+HAVING intentos > 5;
+```
+
+- `fecha_acceso >= '2026-10-01' AND fecha_acceso < '2026-11-01'`  
+  equivale a “YEAR = 2026 AND MONTH = 10”.
+- La condición `estado = 'FAIL'` sigue siendo una igualdad, por lo que también es SARGable.
+
+Con esta reescritura el motor puede usar un índice que contenga `fecha_acceso` y `estado`.
+
+---
+
+## 3. Índice compuesto óptimo (covering)
+
+Para que el índice cubra **todas** las columnas que necesita la consulta (filtrado y agrupación) y sea lo más eficiente posible, debemos incluir:
+
+1. **Condición de igualdad** → `estado` (primer elemento del índice, porque es la condición de igualdad).
+2. **Condición de rango** → `fecha_acceso` (segundo elemento, permite el rango de fechas).
+3. **Columna de agrupación** → `usuario_id` (último elemento, permite agrupar sin leer la tabla).
+
+```sql
+ALTER TABLE registros_acceso
+  ADD INDEX idx_estado_fecha_usuario (estado, fecha_acceso, usuario_id);
+```
+
+### Por qué este índice es *covering*
+
+- **Filtrado**: `estado` y `fecha_acceso` están en el índice → el motor puede filtrar sin leer la tabla.
+- **Agrupación**: `usuario_id` está en el índice → el motor puede agrupar directamente sobre el índice.
+- **Selección**: la consulta solo devuelve `usuario_id` y el `COUNT(*)`.  
+  El `COUNT(*)` se calcula sobre las filas que ya están filtradas por el índice; no necesita leer la tabla.
+
+Con este índice la consulta se ejecuta leyendo únicamente el índice (un *index-only scan*), lo que reduce drásticamente el tiempo de ejecución.
+
+---
+
+## 4. Resumen rápido
+
+| Paso | Acción | Resultado |
+|------|--------|-----------|
+| 1 | Detectar que `YEAR()` y `MONTH()` rompen la SARGabilidad | Índice `idx_fecha` no usado |
+| 2 | Reescribir la condición de fecha como rango | Consulta SARGable |
+| 3 | Crear índice compuesto `estado, fecha_acceso, usuario_id` | Índice covering, uso completo del índice |
+
+Con esta combinación, la consulta debería pasar de 18 s a menos de 1 s (o incluso a menos de 100 ms) en una tabla de 15 millones de filas, asumiendo que el hardware y la configuración de MySQL son razonables.
+
+--------------------------------------------------------------------------------
+PROMPT 6/16: Docker y Docker Compose (Seguridad y Buenas Prácticas)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=114.00s (carga=0.00s) | TTFT=66.77s | prompt_tokens=219 | gen_tokens=4304 | velocidad=37.96 tok/s | thinking_recibido=10512 chars
+
+[Respuesta]
+## 1. Estructura de archivos
+
+```
+.
+├── Dockerfile
+├── docker-compose.yml
+├── nginx
+│   └── nginx.conf
+├── app
+│   ├── main.py
+│   └── requirements.txt
+```
+
+> **Nota**: Los archivos dentro de la carpeta `app` son los que forman la API.  
+> El contenedor de Nginx solo necesita el fichero de configuración.
+
+---
+
+## 2. Dockerfile (multi‑stage)
+
+```dockerfile
+# ────────────────────────────────────────────────────────────────────────
+# 1️⃣  Builder stage – instalamos dependencias en un entorno aislado
+# ────────────────────────────────────────────────────────────────────────
+FROM python:3.12-slim AS builder
+
+# Evitamos que pip escriba en el cache
+ENV PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+# Copiamos solo el fichero de requerimientos
+COPY app/requirements.txt .
+
+# Instalamos las dependencias en un directorio /venv
+RUN pip install -r requirements.txt -t /venv
+
+# Copiamos el código fuente
+COPY app/ .
+
+# ────────────────────────────────────────────────────────────────────────
+# 2️⃣  Final stage – imagen mínima con el usuario sin privilegios
+# ────────────────────────────────────────────────────────────────────────
+FROM python:3.12-slim AS final
+
+WORKDIR /app
+
+# Copiamos el entorno virtual y el código
+COPY --from=builder /venv /venv
+COPY --from=builder /app /app
+
+# Añadimos el PATH del venv al entorno
+ENV PATH="/venv/bin:$PATH"
+
+# Creamos un grupo y usuario sin privilegios (UID 10001)
+RUN addgroup --system --gid 10001 appgroup && \
+    adduser --system --uid 10001 --ingroup appgroup appuser
+
+# Cambiamos al usuario creado
+USER appuser
+
+# Exponemos el puerto interno que usará Uvicorn
+EXPOSE 8000
+
+# Comando de arranque
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+### Explicación rápida
+
+| Paso | Qué hace | Por qué |
+|------|----------|---------|
+| **Builder** | Instala las dependencias en `/venv`. | Evita que el contenedor final tenga `pip` ni los archivos de build. |
+| **Final** | Copia solo el venv y el código. | Imagen más pequeña y segura. |
+| `adduser` | Crea `appuser` con UID 10001. | Evita ejecutar la app como root. |
+| `EXPOSE 8000` | Indica el puerto interno. | No se publica al host. |
+| `CMD` | Arranca Uvicorn. | Punto de entrada de la app. |
+
+---
+
+## 3. `docker-compose.yml`
+
+```yaml
+version: "3.9"
+
+services:
+  fastapi:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # No se exponen puertos al host
+    expose:
+      - "8000"
+    # Red interna aislada
+    networks:
+      - appnet
+    # Limitar memoria a 512 MB
+    mem_limit: 512m
+    # Healthcheck real
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 5s
+
+  nginx:
+    image: nginx:alpine
+    # Exponemos el puerto 80 al host
+    ports:
+      - "80:80"
+    # Montamos la configuración
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      fastapi:
+        condition: service_healthy
+    networks:
+      - appnet
+    # Healthcheck real
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 5s
+
+networks:
+  appnet:
+    internal: true
+```
+
+### Puntos clave
+
+| Elemento | Significado |
+|----------|-------------|
+| `expose` | Solo la red interna puede ver el puerto 8000. |
+| `mem_limit` | Restringe la memoria a 512 MiB. |
+| `healthcheck` | Usa `curl` para comprobar que la API y Nginx están vivos. |
+| `depends_on` | Nginx solo arrancará cuando FastAPI esté saludable. |
+| `networks.internal: true` | La red `appnet` no puede ser accedida desde fuera del host. |
+
+---
+
+## 4. Configuración de Nginx (`nginx/nginx.conf`)
+
+```nginx
+user  nginx;
+worker_processes  auto;
+error_log  /var/log/nginx/error.log warn;
+pid        /var/run/nginx.pid;
+
+events {
+    worker_connections  1024;
+}
+
+http {
+    log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
+                      '$status $body_bytes_sent "$http_referer" '
+                      '"$http_user_agent" "$http_x_forwarded_for"';
+
+    access_log  /var/log/nginx/access.log  main;
+
+    sendfile        on;
+    keepalive_timeout  65;
+
+    # Upstream a la API
+    upstream fastapi {
+        server fastapi:8000;
+    }
+
+    server {
+        listen 80;
+        server_name localhost;
+
+        location / {
+            proxy_pass http://fastapi;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # Endpoint de salud para el healthcheck de Docker
+        location /health {
+            return 200 'OK';
+        }
+    }
+}
+```
+
+> **Importante**: El `location /health` es opcional; el healthcheck de Docker usa `curl http://localhost` y Nginx responde con 200 a cualquier petición.
+
+---
+
+## 5. Código de la API (`app/main.py`)
+
+```python
+from fastapi import FastAPI
+
+app = FastAPI()
+
+@app.get("/")
+def read_root():
+    return {"message": "¡Hola desde FastAPI!"}
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+```
+
+## 6. Requerimientos (`app/requirements.txt`)
+
+```
+fastapi
+uvicorn[standard]
+```
+
+---
+
+## 7. Instrucciones de uso
+
+1. **Construir y arrancar**  
+   ```bash
+   docker compose up --build
+   ```
+
+2. **Verificar que todo funciona**  
+   - Accede a `http://localhost` → Deberías ver la respuesta de la API.  
+   - Verifica los logs de Nginx y FastAPI con:  
+     ```bash
+     docker compose logs nginx
+     docker compose logs fastapi
+     ```
+
+3. **Detener**  
+   ```bash
+   docker compose down
+   ```
+
+---
+
+## 8. Resumen de los requisitos cumplidos
+
+| Requisito | Cumplido |
+|-----------|----------|
+| **Python image** | `python:3.12-slim` en ambas etapas. |
+| **Builder stage** | Instalación de dependencias en `/venv`. |
+| **Usuario sin privilegios** | `appuser` con UID 10001. |
+| **Ports** | FastAPI no expone puertos al host; Nginx sí (80). |
+| **Red interna aislada** | `appnet` con `internal: true`. |
+| **Healthcheck real** | `curl` en ambos servicios. |
+| **Memoria máxima** | `mem_limit: 512m` en FastAPI. |
+
+Con esto tienes una arquitectura robusta, segura y lista para producción. ¡Éxitos con tu despliegue!
+
+--------------------------------------------------------------------------------
+PROMPT 7/16: Análisis de Logs y Diagnóstico de Sistemas (Razonamiento Cruzado)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=65.81s (carga=0.00s) | TTFT=37.48s | prompt_tokens=404 | gen_tokens=2481 | velocidad=38.08 tok/s | thinking_recibido=5823 chars
+
+[Respuesta]
+**a. Secuencia cronológica (por segundo)**  
+
+| Hora | Log | Qué ocurrió (en detalle) |
+|------|-----|---------------------------|
+| **03:14:02** | `/var/log/syslog` | El kernel detectó que el proceso **mysqld (PID 4812)** estaba consumiendo 4 GB de memoria virtual (≈ 4 GB anon‑rss). El *OOM‑killer* decidió terminarlo para liberar memoria y evitar que el sistema se quedara sin RAM. El mensaje indica que el proceso fue “Killed” y muestra el consumo de memoria antes de la terminación. |
+| **03:14:03** | `/var/log/app/backend.log` | El worker de **uvicorn** (el backend de la API) intentó ejecutar una consulta a MySQL. Como el demonio MySQL ya había sido finalizado por el OOM‑killer, la conexión se perdió y MySQL devolvió el error **“MySQL server has gone away”** (error 2006). Uvicorn registró el `OperationalError` y salió del proceso worker. |
+| **03:14:05** | `/var/log/nginx/error.log` | Nginx recibió una petición POST a `/api/v1/login`. Para atenderla, intentó reenviarla al upstream **127.0.0.1:8000** (el puerto donde uvicorn escucha). Como el worker de uvicorn había terminado en el segundo anterior y el proceso de escucha ya no estaba activo, la conexión fue rechazada (`Connection refused`). Nginx registró el error y devolvió un 502/503 al cliente. |
+
+**Resumen de la cadena de eventos**  
+1. **OOM‑killer** termina `mysqld`.  
+2. El backend intenta usar MySQL → recibe “server has gone away” → worker se cierra.  
+3. Nginx intenta conectar al backend → conexión rechazada → error 502/503.
+
+---
+
+**b. Desencadenante real y medidas preventivas**
+
+### Desencadenante real
+El **OOM‑killer** del kernel terminó el proceso MySQL porque el servidor se quedó sin memoria disponible. La falta de RAM (y/o falta de swap) provocó que el proceso crítico fuera eliminado, lo que a su vez causó la caída de la capa de aplicación y la exposición de errores a los clientes.
+
+### Medidas técnicas
+
+| Área | Medida 1 | Medida 2 |
+|------|----------|----------|
+| **Sistema operativo / kernel** | **Ajustar límites de memoria y usar cgroups**<br>• Configurar `systemd` con `MemoryMax=` para el servicio `mysqld` (ej. 3 GB).<br>• Si otros procesos consumen mucha RAM, limitar su uso con cgroups o `systemd.slice` para evitar que el OOM‑killer afecte a MySQL. | **Incrementar swap y ajustar políticas de swap**<br>• Añadir un archivo de swap (o usar un dispositivo dedicado) para que el kernel tenga más “reserva” antes de matar procesos.<br>• Ajustar `vm.swappiness` (ej. 10‑20) y `vm.vfs_cache_pressure` para que el kernel sea menos agresivo al liberar RAM. |
+| **Base de datos (MySQL)** | **Optimizar el consumo de memoria**<br>• Reducir `innodb_buffer_pool_size` a un valor que se ajuste a la RAM disponible (ej. 50‑70 % de la RAM total).<br>• Deshabilitar o reducir `query_cache_size` (si está habilitado) y ajustar `innodb_buffer_pool_instances` para evitar fragmentación. | **Implementar alta disponibilidad / fail‑over**<br>• Configurar **replicación maestro‑esclavo** o **grupo de Galera** para que, si el maestro se cae, un esclavo pueda asumir sin que la aplicación pierda la conexión.<br>• Usar un **proxy de base de datos** (p.ej. HAProxy, ProxySQL) con detección de fallos y reintentos automáticos. |
+
+#### Por qué estas medidas ayudan
+
+1. **Limitar la memoria de MySQL** evita que el proceso consuma más RAM de la que el sistema puede ofrecer, reduciendo la probabilidad de que el OOM‑killer lo mate.  
+2. **Aumentar swap y ajustar `swappiness`** da al kernel más margen para mover páginas a disco antes de terminar procesos críticos.  
+3. **Cgroups / systemd MemoryMax** garantizan que otros procesos no “desborden” la memoria disponible para MySQL.  
+4. **Replica o fail‑over** asegura que la capa de aplicación siga funcionando incluso si el maestro se cae, evitando que un único punto de fallo genere errores 502/503.  
+
+Implementar estas medidas (junto con un monitoreo activo de uso de memoria y alertas de OOM) reducirá significativamente la probabilidad de que el servidor vuelva a experimentar este tipo de caída.
+
+--------------------------------------------------------------------------------
+PROMPT 8/16: Python (Procesamiento de datos y validación)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=16.42s (carga=0.00s) | TTFT=8.92s | prompt_tokens=241 | gen_tokens=606 | velocidad=38.31 tok/s | thinking_recibido=1114 chars
+
+[Respuesta]
+```python
+def procesar_notas(alumnos):
+    # Filtrar notas fuera del rango 0-10
+    validos = [a for a in alumnos if 0 <= a.get('nota', -1) <= 10]
+
+    aprobados = [a['nombre'] for a in validos if a['nota'] >= 5]
+    suspensos = [a['nombre'] for a in validos if a['nota'] < 5]
+
+    if validos:
+        media = round(sum(a['nota'] for a in validos) / len(validos), 2)
+    else:
+        media = 0.0
+
+    return {'aprobados': aprobados, 'suspensos': suspensos, 'media': media}
+
+
+if __name__ == '__main__':
+    datos = [
+        {'nombre': 'Ana', 'nota': 8.5},
+        {'nombre': 'Luis', 'nota': 4.2},
+        {'nombre': 'María', 'nota': 10.1},   # fuera de rango
+        {'nombre': 'Pedro', 'nota': -1},     # fuera de rango
+        {'nombre': 'Carlos', 'nota': 5.0},
+        {'nombre': 'Elena', 'nota': 3.7}
+    ]
+
+    resultado = procesar_notas(datos)
+    print(resultado)
+```
+
+--------------------------------------------------------------------------------
+PROMPT 9/16: Java (Depuración de errores comunes)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=63.14s (carga=0.00s) | TTFT=50.46s | prompt_tokens=180 | gen_tokens=2352 | velocidad=37.58 tok/s | thinking_recibido=8442 chars
+
+[Respuesta]
+**Errores encontrados**
+
+| Tipo | Descripción | Por qué es un error |
+|------|-------------|---------------------|
+| **Compilación** | Falta la importación de `java.util.List` (o de `java.util.*`). | Sin la importación el compilador no reconoce la clase `List`. |
+| **Ejecución** | El bucle usa `i <= usuarios.size()` | Cuando `i` llega a `usuarios.size()` se intenta acceder a `usuarios.get(usuarios.size())`, lo que lanza `IndexOutOfBoundsException`. |
+| **Lógica** | Se compara `String` con `==` | `==` compara referencias, no el contenido. Por eso la condición nunca será verdadera a menos que ambos apuntan al mismo objeto. |
+
+---
+
+### Código corregido
+
+```java
+import java.util.List;          // 1. Importación necesaria
+
+public class Utilidades {
+
+    /**
+     * Busca en la lista {@code usuarios} el nombre {@code buscado} y comprueba
+     * si es un administrador (el nombre empieza con "ADMIN_").
+     *
+     * @param usuarios lista de nombres de usuarios
+     * @param buscado  nombre que se quiere localizar
+     * @return true si el usuario existe y es administrador, false en caso contrario
+     */
+    public static boolean esAdmin(List<String> usuarios, String buscado) {
+        // 2. Bucle correcto: < en vez de <=
+        for (int i = 0; i < usuarios.size(); i++) {
+            String actual = usuarios.get(i);
+
+            // 3. Comparación de cadenas con equals()
+            if (buscado != null && buscado.equals(actual) && actual.startsWith("ADMIN_")) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+```
+
+#### Alternativa más limpia (for‑each)
+
+```java
+public static boolean esAdmin(List<String> usuarios, String buscado) {
+    for (String actual : usuarios) {
+        if (buscado != null && buscado.equals(actual) && actual.startsWith("ADMIN_")) {
+            return true;
+        }
+    }
+    return false;
+}
+```
+
+Con estos cambios el método compila, no lanza excepciones en tiempo de ejecución y compara correctamente los nombres de usuario.
+
+--------------------------------------------------------------------------------
+PROMPT 10/16: HTML5 y CSS3 (Diseño responsivo y componentes básicos)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=46.43s (carga=0.00s) | TTFT=13.32s | prompt_tokens=205 | gen_tokens=1755 | velocidad=38.26 tok/s | thinking_recibido=1884 chars
+
+[Respuesta]
+```html
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Tarifas</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<style>
+/* Reset básico */
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+body, h1, h2, h3, p, ul, li, a, button {
+    margin: 0;
+    padding: 0;
+}
+body {
+    font-family: Arial, Helvetica, sans-serif;
+    line-height: 1.6;
+    background: #f4f4f4;
+    color: #333;
+}
+
+/* Navegación */
+header {
+    background: #fff;
+    box-shadow: 0 2px 4px rgba(0,0,0,.1);
+}
+nav {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0.75rem 1rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+nav .logo {
+    font-size: 1.5rem;
+    font-weight: bold;
+    color: #007bff;
+}
+nav .links {
+    display: flex;
+    gap: 1.5rem;
+}
+nav .links a {
+    text-decoration: none;
+    color: #333;
+    font-weight: 500;
+}
+nav .links a:hover {
+    color: #007bff;
+}
+
+/* Sección de tarjetas */
+main {
+    padding: 2rem 1rem;
+}
+section.pricing {
+    max-width: 1200px;
+    margin: 0 auto;
+}
+section.pricing h2 {
+    text-align: center;
+    margin-bottom: 1.5rem;
+}
+.cards {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 1.5rem;
+}
+article.card {
+    background: #fff;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    padding: 1.5rem;
+    width: 300px;
+    text-align: center;
+    transition: transform .2s;
+}
+article.card:hover {
+    transform: translateY(-5px);
+}
+article.card h3 {
+    margin-bottom: 0.5rem;
+    font-size: 1.25rem;
+}
+article.card .price {
+    font-size: 2rem;
+    margin: 0.5rem 0;
+    color: #007bff;
+}
+article.card ul {
+    list-style: none;
+    margin: 1rem 0;
+    text-align: left;
+}
+article.card ul li {
+    margin-bottom: 0.5rem;
+}
+article.card button {
+    background: #007bff;
+    color: #fff;
+    border: none;
+    padding: 0.75rem 1.5rem;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 1rem;
+}
+article.card button:hover {
+    background: #0056b3;
+}
+
+/* Destacar la tarjeta Pro */
+article.card.pro {
+    border: 2px solid #007bff;
+    box-shadow: 0 4px 12px rgba(0,123,255,0.2);
+}
+
+/* Responsividad */
+@media (max-width: 768px) {
+    .cards {
+        flex-direction: column;
+        align-items: center;
+    }
+    article.card {
+        width: 90%;
+    }
+}
+</style>
+</head>
+
+<body>
+
+<header>
+    <nav>
+        <div class="logo">MiEmpresa</div>
+        <div class="links">
+            <a href="#">Inicio</a>
+            <a href="#">Servicios</a>
+            <a href="#">Contacto</a>
+        </div>
+    </nav>
+</header>
+
+<main>
+    <section class="pricing">
+        <h2>Planes de precios</h2>
+        <div class="cards">
+            <article class="card">
+                <h3>Básico</h3>
+                <p class="price">$9.99 / mes</p>
+                <ul>
+                    <li>Acceso a la plataforma</li>
+                    <li>Soporte por email</li>
+                    <li>1 proyecto</li>
+                </ul>
+                <button>Seleccionar</button>
+            </article>
+
+            <article class="card pro">
+                <h3>Pro</h3>
+                <p class="price">$29.99 / mes</p>
+                <ul>
+                    <li>Acceso a la plataforma</li>
+                    <li>Soporte 24/7</li>
+                    <li>10 proyectos</li>
+                    <li>Integraciones avanzadas</li>
+                </ul>
+                <button>Seleccionar</button>
+            </article>
+
+            <article class="card">
+                <h3>Empresa</h3>
+                <p class="price">$99.99 / mes</p>
+                <ul>
+                    <li>Acceso a la plataforma</li>
+                    <li>Soporte dedicado</li>
+                    <li>Proyectos ilimitados</li>
+                    <li>Consultoría personalizada</li>
+                </ul>
+                <button>Seleccionar</button>
+            </article>
+        </div>
+    </section>
+</main>
+
+</body>
+</html>
+```
+
+**Explicación rápida:**
+
+- Se usan etiquetas semánticas `<header>`, `<nav>`, `<main>`, `<section>` y `<article>`.
+- La barra de navegación emplea Flexbox para colocar el logo a la izquierda y los enlaces a la derecha.
+- Las tarjetas están dentro de un contenedor `.cards` que usa Flexbox; en pantallas menores de 768 px se apilan verticalmente gracias a la media query.
+- La tarjeta “Pro” recibe una clase `.pro` que le añade un borde azul y una sombra ligera.
+
+--------------------------------------------------------------------------------
+PROMPT 11/16: Scripting en Linux / Bash (Tareas de administración diaria)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=26.36s (carga=0.00s) | TTFT=14.71s | prompt_tokens=178 | gen_tokens=986 | velocidad=38.21 tok/s | thinking_recibido=1923 chars
+
+[Respuesta]
+```bash
+#!/usr/bin/env bash
+# ------------------------------------------------------------------
+# Script: comprimir_logs.sh
+# Función: Busca archivos *.log > 10 MB en un directorio (sin sub‑dirs)
+#           y los comprime con gzip. Al final muestra cuántos se comprimieron.
+# ------------------------------------------------------------------
+
+# ---------- 1. Comprobaciones iniciales ----------
+if [[ -z "$1" || ! -d "$1" ]]; then
+    echo "Uso: $0 <directorio>" >&2
+    exit 1
+fi
+
+DIR="$1"
+
+# ---------- 2. Buscar archivos .log > 10 MB ----------
+# Usamos -maxdepth 1 para no entrar en subdirectorios
+# -type f   → solo archivos regulares
+# -name '*.log' → extensión .log
+# -size +10M → mayor a 10 megabytes
+mapfile -t LOG_FILES < <(find "$DIR" -maxdepth 1 -type f -name '*.log' -size +10M)
+
+# ---------- 3. Comprimir cada archivo ----------
+COMPRIMIDOS=0
+for FILE in "${LOG_FILES[@]}"; do
+    # gzip reemplaza el archivo original por <archivo>.gz
+    if gzip "$FILE"; then
+        COMPRIMIDOS=$((COMPRIMIDOS + 1))
+    else
+        echo "Error al comprimir: $FILE" >&2
+    fi
+done
+
+# ---------- 4. Resultado ----------
+echo "Se comprimieron $COMPRIMIDOS archivos."
+```
+
+**Cómo usarlo**
+
+1. Guarda el script, por ejemplo, como `comprimir_logs.sh`.
+2. Dale permisos de ejecución:
+
+```bash
+chmod +x comprimir_logs.sh
+```
+
+3. Ejecuta el script pasando como primer argumento el directorio que quieres procesar:
+
+```bash
+./comprimir_logs.sh /ruta/al/directorio
+```
+
+El script mostrará un mensaje de uso si no se pasa un argumento o si el directorio no existe, y al final indicará cuántos archivos `.log` mayores de 10 MB fueron comprimidos.
+
+--------------------------------------------------------------------------------
+PROMPT 12/16: MySQL (Consultas SQL y JOINs)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=17.63s (carga=0.00s) | TTFT=9.48s | prompt_tokens=182 | gen_tokens=653 | velocidad=38.23 tok/s | thinking_recibido=1252 chars
+
+[Respuesta]
+**Consulta SQL**
+
+```sql
+SELECT
+    c.nombre,
+    c.ciudad,
+    COUNT(p.id)          AS num_pedidos,
+    SUM(p.total)         AS total_gastado
+FROM
+    clientes  AS c
+JOIN
+    pedidos   AS p
+      ON p.cliente_id = c.id
+WHERE
+    c.activo = 1
+    AND YEAR(p.fecha) = 2026          -- solo pedidos del año 2026
+GROUP BY
+    c.id, c.nombre, c.ciudad
+HAVING
+    SUM(p.total) > 500                -- clientes que gastaron más de 500 €
+ORDER BY
+    SUM(p.total) DESC;                -- de mayor a menor gasto
+```
+
+### Explicación rápida
+
+1. **JOIN**: Une `clientes` con `pedidos` usando `cliente_id`.
+2. **WHERE**:  
+   - `c.activo = 1` → solo clientes activos.  
+   - `YEAR(p.fecha) = 2026` → solo pedidos del año 2026.
+3. **GROUP BY**: Agrupa por cliente para poder contar pedidos y sumar el total.
+4. **HAVING**: Filtra los grupos cuyo gasto total supera 500 €.
+5. **ORDER BY**: Ordena los resultados de mayor a menor gasto total.
+
+Con esta consulta obtendrás la lista solicitada: nombre, ciudad, número de pedidos y importe total gastado, cumpliendo todas las condiciones.
+
+--------------------------------------------------------------------------------
+PROMPT 13/16: Docker / Docker Compose (Despliegue de entorno web básico)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=70.52s (carga=0.00s) | TTFT=54.37s | prompt_tokens=179 | gen_tokens=2668 | velocidad=38.13 tok/s | thinking_recibido=9339 chars
+
+[Respuesta]
+Aquí tienes un `docker‑compose.yml` mínimo que cumple con todos los requisitos:
+
+```yaml
+# docker-compose.yml
+version: '3.9'          # Versión recomendada para la mayoría de los entornos
+
+services:
+  wordpress:
+    image: wordpress:latest
+    container_name: wp
+    restart: unless-stopped
+    ports:
+      - "8080:80"        # Exponer WordPress en el puerto 8080 del host
+    environment:
+      WORDPRESS_DB_HOST: db          # Nombre del servicio MariaDB
+      WORDPRESS_DB_NAME: wordpress   # Nombre de la BD que crearemos
+      WORDPRESS_DB_USER: wordpress   # Usuario que usará WordPress
+      WORDPRESS_DB_PASSWORD: wordpress
+      # Opcional: charset y collation
+      WORDPRESS_DB_CHARSET: utf8mb4
+      WORDPRESS_DB_COLLATE: utf8mb4_unicode_ci
+    volumes:
+      - wp-content:/var/www/html/wp-content   # Persistencia de wp‑content
+
+  db:
+    image: mariadb:10.11
+    container_name: db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root            # Contraseña del root (cambia si lo deseas)
+      MYSQL_DATABASE: wordpress            # BD que WordPress usará
+      MYSQL_USER: wordpress                # Usuario que WordPress creará
+      MYSQL_PASSWORD: wordpress            # Contraseña del usuario
+    volumes:
+      - db_data:/var/lib/mysql              # Persistencia de los datos de MariaDB
+
+volumes:
+  db_data:   # Volumen para los datos de MariaDB
+  wp-content:  # Volumen para la carpeta wp‑content de WordPress
+```
+
+### Cómo usarlo
+
+1. Crea un directorio para tu proyecto y dentro coloca el archivo `docker-compose.yml` con el contenido anterior.
+2. En la terminal, navega a ese directorio y ejecuta:
+
+   ```bash
+   docker compose up -d
+   ```
+
+3. Accede a `http://localhost:8080` en tu navegador. WordPress te guiará por el proceso de instalación, pero la conexión a la base de datos ya estará configurada automáticamente gracias a las variables de entorno.
+
+### Notas rápidas
+
+- **Contraseñas**: En producción deberías usar contraseñas seguras y, preferiblemente, variables de entorno externas (`.env`) para no exponerlas en el `docker-compose.yml`.
+- **Persistencia**: Los volúmenes `db_data` y `wp-content` garantizan que tus datos y tus plugins/temas se mantengan entre reinicios de los contenedores.
+- **Restart**: `unless-stopped` asegura que los contenedores se reinicien automáticamente a menos que los detengas manualmente.
+
+¡Listo! Con esto tendrás un entorno de desarrollo WordPress + MariaDB funcionando en tu máquina.
+
+--------------------------------------------------------------------------------
+PROMPT 14/16: Análisis de Logs (Lectura e interpretación básica)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=7.89s (carga=0.00s) | TTFT=4.44s | prompt_tokens=422 | gen_tokens=275 | velocidad=37.98 tok/s | thinking_recibido=442 chars
+
+[Respuesta]
+a. **IP 45.33.22.11** está enviando repetidas solicitudes POST a **/wp‑login.php**, lo que sugiere un posible ataque de fuerza bruta.
+
+b. El usuario **192.168.1.80** recibió un **404** al intentar acceder a **/productos/tarifas.pdf**. El código **404 Not Found** indica que el recurso solicitado no existe en el servidor.
+
+c. El registro con **192.168.1.45** que devuelve un **500** (`GET /contacto.html`) señala un fallo interno del servidor o de su código backend.
+
+--------------------------------------------------------------------------------
+PROMPT 15/16: Planteamiento de ejercicios prácticos (Progresivos y evaluables)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=50.27s (carga=0.00s) | TTFT=16.95s | prompt_tokens=268 | gen_tokens=1901 | velocidad=38.25 tok/s | thinking_recibido=2440 chars
+
+[Respuesta]
+**Ficha de práctica evaluable – Consultas SQL de selección y agrupación**  
+*Curso: Formación Profesional – Informática*  
+*Asignatura: Bases de datos – SQL*  
+*Duración: 2 h (aprox.)*  
+
+---
+
+## a. Contexto y esquema de tablas
+
+El escenario es una **tienda online de productos electrónicos**. Se gestionan tres tablas principales:
+
+| Tabla | Campos (tipo) | PK | FK | Descripción |
+|-------|---------------|----|----|-------------|
+| **Productos** | `id_producto` (INT) – identificador único<br>`nombre` (VARCHAR(100)) – nombre del producto<br>`precio` (DECIMAL(10,2)) – precio unitario<br>`id_categoria` (INT) – referencia a la categoría | `id_producto` | `id_categoria` → `Categorias.id_categoria` | Registro de cada producto disponible en la tienda |
+| **Categorias** | `id_categoria` (INT) – identificador único<br>`nombre_categoria` (VARCHAR(50)) – nombre de la categoría | `id_categoria` | – | Lista de categorías (ej. “Smartphones”, “Accesorios”) |
+| **Ventas** | `id_venta` (INT) – identificador único<br>`id_producto` (INT) – referencia al producto vendido<br>`cantidad` (INT) – número de unidades vendidas<br>`fecha_venta` (DATE) – fecha de la venta | `id_venta` | `id_producto` → `Productos.id_producto` | Registro de cada transacción realizada |
+
+> **Nota**: Los tipos de datos son indicativos; en la práctica se pueden ajustar según el motor de BD (MySQL, PostgreSQL, SQL Server, etc.).
+
+---
+
+## b. Batería de 6 ejercicios progresivos
+
+> **Instrucciones generales**  
+> 1. Cada ejercicio debe estar comentado en el script con `-- Ejercicio N:`.  
+> 2. No incluyas la solución en la ficha; la entregarás en el script de trabajo.  
+> 3. Utiliza la sintaxis estándar ANSI‑SQL; si tu motor requiere alguna extensión, indícalo en el comentario.
+
+| # | Tipo de ejercicio | Enunciado |
+|---|-------------------|-----------|
+| 1 | **Consulta simple** | *Selecciona el nombre y el precio de todos los productos que tengan un precio mayor a 500 €.* |
+| 2 | **Filtro avanzado** | *Muestra el nombre, precio y categoría de los productos cuyo precio esté entre 200 € y 800 € y que pertenezcan a la categoría “Smartphones”.* |
+| 3 | **JOIN interno** | *Obtén una lista con el nombre del producto, el nombre de su categoría y la cantidad vendida en cada venta.* |
+| 4 | **JOIN con condición** | *Muestra todas las ventas realizadas en el mes de marzo de 2024, indicando el nombre del producto, la cantidad vendida y la fecha de venta.* |
+| 5 | **Agrupación y agregación** | *Calcula el total de unidades vendidas y el ingreso bruto (precio × cantidad) por categoría. Devuelve la categoría, el total de unidades y el ingreso total.* |
+| 6 | **GROUP BY + HAVING** | *Encuentra las categorías que han generado más de 10 000 € en ingresos brutos durante todo el año 2023. Devuelve la categoría y el ingreso total.* |
+
+> **Tip**: Para los ejercicios 5 y 6, recuerda que debes usar `JOIN` para combinar `Ventas`, `Productos` y `Categorias` antes de aplicar la agregación.
+
+---
+
+## c. Requisitos de entrega
+
+| Elemento | Detalle |
+|----------|---------|
+| **Archivo** | `ejercicios_sql.sql` |
+| **Formato** | Script SQL con comentarios claros. Cada ejercicio debe comenzar con: `-- Ejercicio N:`. |
+| **Estructura del script** | 1. Comentario de cabecera con nombre del alumno, curso y fecha.<br>2. Sección de creación de tablas (opcional, solo si el profesor lo requiere).<br>3. Sección de inserción de datos de prueba (opcional).<br>4. Sección de ejercicios, cada uno precedido por su comentario. |
+| **Puntuación (10 puntos)** | |  
+| 1 | 1 punto – Sintaxis correcta (no errores de compilación). |
+| 2 | 1 punto – Lógica correcta (resultado esperado). |
+| 3 | 1 punto – Uso adecuado de `JOIN` (si aplica). |
+| 4 | 1 punto – Uso correcto de `WHERE`/`HAVING` (si aplica). |
+| 5 | 1 punto – Uso correcto de funciones de agregación (`SUM`, `COUNT`, etc.). |
+| 6 | 1 punto – Presentación clara y legible (comentarios, formato). |
+| 7 | 1 punto – Cumplimiento de la estructura de entrega (comentarios, nombre de archivo). |
+| 8 | 1 punto – Optimización mínima (uso de índices, no se requiere en esta práctica). |
+| 9 | 1 punto – Documentación de supuestos (si se usan datos de prueba). |
+| 10 | 1 punto – Originalidad y esfuerzo (no copiar soluciones). |
+
+> **Observaciones**  
+> - Se valorará la correcta utilización de alias (`AS`) para mejorar la legibilidad.  
+> - Si el motor de BD permite, se recomienda usar `INNER JOIN` explícito.  
+> - En caso de dudas sobre la sintaxis, consulta la documentación oficial de tu motor de BD.  
+
+---
+
+**¡Éxitos en la práctica!**  
+*Si necesitas aclaraciones, consulta al profesor antes de entregar el script.*
+
+--------------------------------------------------------------------------------
+PROMPT 16/16: Generación de apuntes teóricos (Claridad, ejemplos y estructura)
+--------------------------------------------------------------------------------
+Métricas: estado=OK (stop) | duración=43.22s (carga=0.00s) | TTFT=10.00s | prompt_tokens=275 | gen_tokens=1629 | velocidad=38.22 tok/s | thinking_recibido=1601 chars
+
+[Respuesta]
+# Apuntes didácticos: Modelo de Cajas (Box Model) y Flexbox en CSS3  
+*(para estudiantes que están empezando a maquetar páginas web)*  
+
+---
+
+## 1. Modelo de Cajas (Box Model)
+
+| Concepto | Qué es | Cómo se mide | Comentario clave |
+|----------|--------|--------------|------------------|
+| **content** | Área donde se coloca el texto, imágenes, etc. | `width` / `height` | **Es el núcleo** de la caja. |
+| **padding** | Espacio interno entre el contenido y el borde. | `padding-top`, `padding-right`, `padding-bottom`, `padding-left` | **Aumenta el tamaño total** si `box-sizing: content-box`. |
+| **border** | Línea que rodea el padding. | `border-width`, `border-style`, `border-color` | **Añade grosor** a la caja. |
+| **margin** | Espacio externo entre la caja y otras cajas. | `margin-top`, `margin-right`, `margin-bottom`, `margin-left` | **Separa** elementos entre sí. |
+| **box-sizing** | Define qué parte del ancho y alto se incluye en el cálculo. | `content-box` (por defecto) / `border-box` | **Con `border-box`** el ancho incluye padding y border, lo que facilita el diseño. |
+
+> **Tip rápido**  
+> ```css
+> *, *::before, *::after { box-sizing: border-box; }
+> ```  
+> Aplica `border-box` a todo el documento y evita que el ancho se “desborde” al añadir padding o border.
+
+---
+
+## 2. Ejemplo práctico 1 – Tarjeta con `box-sizing: border-box`
+
+```html
+<!-- Tarjeta simple -->
+<div class="card">
+  <h2>Título</h2>
+  <p>Contenido de la tarjeta.</p>
+</div>
+```
+
+```css
+.card {
+  /* 1. Ancho total fijo, incluye padding y border */
+  width: 300px;                /* ancho completo de la tarjeta */
+
+  /* 2. Altura total fija */
+  height: 200px;               /* altura completa de la tarjeta */
+
+  /* 3. Padding interno */
+  padding: 20px;               /* espacio entre contenido y borde */
+
+  /* 4. Borde visible */
+  border: 2px solid #333;      /* grosor, estilo y color del borde */
+
+  /* 5. Margen externo */
+  margin: 10px;                /* separación de otras cajas */
+
+  /* 6. Box-sizing: border-box */
+  box-sizing: border-box;      /* incluye padding y border dentro de width/height */
+
+  /* 7. Estilos visuales opcionales */
+  background: #f9f9f9;
+  border-radius: 8px;
+}
+```
+
+> **Resultado**  
+> La tarjeta siempre mide 300 × 200 px, sin importar el padding o el borde.  
+> Si cambias el padding, el contenido se ajusta automáticamente dentro del mismo tamaño.
+
+---
+
+## 3. Ejemplo práctico 2 – Barra de navegación horizontal con Flexbox
+
+```html
+<!-- Barra de navegación -->
+<nav class="navbar">
+  <a href="#">Inicio</a>
+  <a href="#">Acerca</a>
+  <a href="#">Servicios</a>
+  <a href="#">Contacto</a>
+</nav>
+```
+
+```css
+.navbar {
+  /* 1. Flexbox: activa el contenedor flexible */
+  display: flex;                /* convierte a flex container */
+
+  /* 2. Alineación horizontal (eje principal) */
+  justify-content: center;      /* centra los enlaces horizontalmente */
+
+  /* 3. Alineación vertical (eje transversal) */
+  align-items: center;          /* centra los enlaces verticalmente */
+
+  /* 4. Espacio entre enlaces */
+  gap: 20px;                    /* separación uniforme entre items */
+
+  /* 5. Estilos visuales */
+  background: #333;
+  padding: 10px 0;
+}
+
+.navbar a {
+  color: #fff;
+  text-decoration: none;
+  padding: 8px 12px;
+  border-radius: 4px;
+}
+
+.navbar a:hover {
+  background: #555;
+}
+```
+
+> **Puntos clave**  
+> * `display: flex` convierte al `<nav>` en un contenedor flexible.  
+> * `justify-content` controla la distribución a lo largo del eje principal (horizontal).  
+> * `align-items` controla la alineación a lo largo del eje transversal (vertical).  
+> * `gap` añade espacio entre los elementos sin usar márgenes individuales.
+
+---
+
+## 4. Errores frecuentes
+
+| Error | Por qué ocurre | Cómo solucionarlo |
+|-------|----------------|-------------------|
+| **Olvidar `box-sizing: border-box`** | Los desarrolladores añaden padding/border y el elemento “crece” más allá del ancho declarado. | Añade `box-sizing: border-box` globalmente (`*, *::before, *::after`). |
+| **Confundir los ejes en Flexbox** | `justify-content` afecta el eje horizontal, `align-items` el eje vertical, pero muchos lo usan al revés. | Revisa la documentación: eje principal = `flex-direction` (default `row`). |
+| **Usar `margin: auto` en Flexbox sin entender su efecto** | `margin: auto` en un elemento flexible puede empujar el elemento a los extremos, pero no siempre se comporta como en layout tradicional. | Usa `margin-left: auto` o `margin-right: auto` según necesites empujar el elemento a la derecha o izquierda. |
+
+> **Consejo**  
+> Antes de aplicar estilos, dibuja un esquema rápido del modelo de cajas y de los ejes de Flexbox. Así evitarás sorpresas y tendrás un diseño más predecible.
+
+================================================================================
+RESUMEN FINAL - MODELO: gpt-oss:20b
+================================================================================
+Prompts ejecutados  : 16/16 (errores: 0)
+Tokens generados    : 32990
+Velocidad media     : 37.98 tok/s
+Duración total      : 903.00s
+Fecha fin           : 2026-11-27 12:08:32
+================================================================================
