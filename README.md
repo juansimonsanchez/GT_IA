@@ -31,7 +31,7 @@ Desplegar, securizar y documentar una infraestructura de **Inteligencia Artifici
 │   ├── Ollama/                                    # Docker Compose: Ollama + warmup + Open WebUI
 │   ├── vLLM/                                      # Docker Compose: vLLM (Qwen2.5-7B-AWQ) + Open WebUI
 │   ├── sglang/                                    # Docker Compose: SGLang (Gemma 4 26B A4B) + Open WebUI
-│   ├── SGlang-Llama/                              # Stack de producción: SGLang + llama.cpp + LiteLLM + PostgreSQL + Qdrant + Open WebUI
+│   ├── SGlang-Llama/                              # Stack de producción: SGLang + llama.cpp + LiteLLM + PostgreSQL + Qdrant + Open WebUI + SearXNG
 │   ├── llama-cpp/                                 # Docker Compose: llama.cpp (autocompletado + Gemma 4) + Open WebUI
 │   ├── LMDeploy/                                  # Docker Compose: LMDeploy (TurboMind) + Open WebUI
 │   ├── tensorRT/                                  # Docker Compose: TensorRT-LLM + Open WebUI
@@ -76,7 +76,7 @@ Desplegar, securizar y documentar una infraestructura de **Inteligencia Artifici
 ### Guías de despliegue y benchmarks
 
 * **Motores en Docker:** [Guía de Despliegue en `docker/README.md`](docker/README.md) (resumen de puertos, rutas de modelos y ejecución).
-* **Stack de producción completo:** [Despliegue de Stack IA en Producción (`docker/SGlang-Llama`)](docker/SGlang-Llama/despliegue-stack-ia-produccion.md) (`SGLang` + `llama.cpp` + `LiteLLM` + `PostgreSQL` + `Qdrant` + `Open WebUI`).
+* **Stack de producción completo:** [Despliegue de Stack IA en Producción (`docker/SGlang-Llama`)](docker/SGlang-Llama/despliegue-stack-ia-produccion.md) (`SGLang` + `llama.cpp` + `LiteLLM` + `PostgreSQL` + `Qdrant` + `Open WebUI` + `SearXNG`).
 * **Despliegue `llama.cpp` + Continue:** [Guía `docker/llama-cpp/README.md`](docker/llama-cpp/README.md) (autocompletado y chat local desde VS Code).
 * **Batería de prompts y referencia:** [Benchmark y Evaluación de Modelos Locales de IA](benchmark/resultados/Benchmark%20y%20Evaluaci%C3%B3n%20de%20Modelos%20Locales%20de%20IA.md) (16 prompts técnicos y didácticos evaluados; salidas individuales en `benchmark/resultados/*.txt`).
 

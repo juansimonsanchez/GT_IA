@@ -1,6 +1,6 @@
-# Guía de Despliegue en Producción: Stack IA Local (SGLang + llama.cpp + LiteLLM + Open WebUI)
+# Guía de Despliegue en Producción: Stack IA Local (SGLang + llama.cpp + LiteLLM + Open WebUI + SearXNG)
 
-Esta guía recoge la arquitectura completa, la configuración real verificada y los resultados de rendimiento para desplegar una infraestructura de IA local en un servidor **Xeon (1 procesador, 470 GiB RAM útiles, PCIe 4.0, RTX 5070 Ti 16 GB)** orientada a **20-40 desarrolladores** con soporte multimodal (texto + imágenes), autocompletado en VS Code y RAG en producción 100 % *offline*.
+Esta guía recoge la arquitectura completa, la configuración real verificada y los resultados de rendimiento para desplegar una infraestructura de IA local en un servidor **Xeon (1 procesador, 470 GiB RAM útiles, PCIe 4.0, RTX 5070 Ti 16 GB)** orientada a **20-40 desarrolladores** con soporte multimodal (texto + imágenes), autocompletado en VS Code, RAG con inferencia 100 % *offline* y búsqueda web privada mediante **SearXNG**.
 
 ---
 
@@ -14,6 +14,7 @@ Esta guía recoge la arquitectura completa, la configuración real verificada y 
 | **`open-webui`** | Open WebUI + `bge-m3` | Interfaz web de chat y motor RAG en CPU. | **CPU Xeon + ~1,03 GiB RAM** (0 GB VRAM). |
 | **`postgres-db`** | PostgreSQL 16 | Datos relacionales de LiteLLM y Open WebUI (sin bloqueos). | **CPU + ~97 MiB RAM**. |
 | **`qdrant`** | Qdrant Vector DB | Base de datos vectorial para documentos RAG. | **CPU + ~60 MiB RAM** (según volumen de docs). |
+| **`searxng`** | SearXNG (`docker.io/searxng/searxng:latest`, Granian) | Metabuscador web privado en formato JSON para Open WebUI. | **CPU + ~97 MiB RAM** (0 GB VRAM). |
 
 ---
 
@@ -71,7 +72,10 @@ UI_PASSWORD=<TU_CONTRASENA_ADMIN_UI>
 LITELLM_MASTER_KEY=sk-<TU_MASTER_KEY>
 INTERNAL_API_KEY=sk-<TU_CLAVE_INTERNA>
 HF_TOKEN=<TU_HF_TOKEN>
+SEARXNG_SECRET=<CLAVE_SECRETA_SEARXNG_HEX>
 ```
+
+*(Puedes generar `SEARXNG_SECRET` con `openssl rand -hex 32`.)*
 
 ### B. Script de inicialización de bases de datos (`~/SGlang-llama/init-db.sh`)
 
@@ -106,11 +110,32 @@ model_list:
 
 litellm_settings:
   drop_params: true
+  modify_params: true
   request_timeout: 120
   turn_off_message_logging: true
 ```
 
-### D. Archivo maestro (`~/SGlang-llama/docker-compose.yml`)
+### D. Configuración de SearXNG (`~/SGlang-llama/searxng/settings.yml`)
+
+Hereda todos los motores y ajustes por defecto de SearXNG, desactiva el *rate limiter* interno para uso privado, habilita el proxy de imágenes y activa el formato **`json`** (deshabilitado por defecto en SearXNG y **obligatorio** para que Open WebUI pueda consumir los resultados). La variable de entorno `SEARXNG_SECRET` sobrescribe `server.secret_key`:
+
+```yaml
+# Configuración mínima de SearXNG para integración con Open WebUI
+# Hereda todos los motores y ajustes por defecto de SearXNG
+use_default_settings: true
+
+server:
+  # La clave secreta se inyecta mediante la variable de entorno SEARXNG_SECRET
+  limiter: false
+  image_proxy: true
+
+search:
+  formats:
+    - html
+    - json
+```
+
+### E. Archivo maestro (`~/SGlang-llama/docker-compose.yml`)
 
 ```yaml
 services:
@@ -154,6 +179,7 @@ services:
       --mem-fraction-static 0.82
       --max-running-requests 8
       --reasoning-parser gemma4
+      --tool-call-parser gemma4
 
   llama-autocomplete:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda
@@ -199,6 +225,24 @@ services:
     volumes:
       - qdrant-data:/qdrant/storage
 
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    container_name: searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      - SEARXNG_SECRET=${SEARXNG_SECRET}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - searxng-cache:/var/cache/searxng
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+
   litellm:
     image: ghcr.io/berriai/litellm:main-latest
     container_name: litellm-proxy
@@ -238,6 +282,11 @@ services:
       - RAG_EMBEDDING_MODEL=/models/bge-m3
       - HF_HUB_OFFLINE=1
       - HF_TOKEN=${HF_TOKEN}
+      - ENABLE_WEB_SEARCH=True
+      - WEB_SEARCH_ENGINE=searxng
+      - SEARXNG_QUERY_URL=http://searxng:8080/search?q=<query>
+      - WEB_SEARCH_RESULT_COUNT=5
+      - WEB_SEARCH_CONCURRENT_REQUESTS=10
     volumes:
       - open-webui-data:/app/backend/data
       - /srv/ai-models:/models:ro
@@ -245,15 +294,17 @@ services:
       - litellm
       - postgres-db
       - qdrant
+      - searxng
 
 volumes:
   open-webui-data:
   postgres-data:
   qdrant-data:
   sglang-cache:
+  searxng-cache:
 ```
 
-### E. Documentación del `docker-compose.yml`
+### F. Documentación del `docker-compose.yml`
 
 #### 1. Servicio `sglang-chat` (`lmsysorg/sglang:dev`)
 * **Red y recursos del contenedor:**
@@ -273,15 +324,19 @@ volumes:
   * `--mem-fraction-static 0.82`: reserva el 82 % de la GPU para pesos residentes + KV cache (`~12,4 GiB`), dejando margen para `llama-coder` (`~2,1 GiB`).
   * `--max-running-requests 8`: límite duro de peticiones concurrentes dentro del planificador de SGLang.
   * `--reasoning-parser gemma4`: separa los bloques de razonamiento de Gemma 4 en `reasoning_content`.
+  * `--tool-call-parser gemma4`: habilita el *parsing* de llamadas a herramientas (*native function calling*) para integrar herramientas nativas como `search_web` y `knowledge`.
 
 #### 2. Servicio `llama-autocomplete` (`ghcr.io/ggml-org/llama.cpp:server-cuda`)
 * `--n-gpu-layers 99`: carga todas las capas del modelo `Qwen2.5-Coder 1.5B` en la RTX 5070 Ti (`~2,1 GiB` VRAM).
 * `--ctx-size 32768` y `--parallel 16`: reparte el contexto en **16 slots simultáneos** de `2.048` tokens cada uno para peticiones FIM desde VS Code.
 * `--cont-batching` y `--flash-attn on`: habilita *continuous batching* y FlashAttention en GPU para mantener baja latencia (<150 ms) bajo concurrencia.
 
-#### 3. Servicios `postgres-db` y `qdrant`
+#### 3. Servicios `postgres-db`, `qdrant` y `searxng`
 * `postgres-db` (`postgres:16-alpine`): almacena usuarios, claves virtuales y métricas de LiteLLM (base `litellm`) y usuarios/historiales de Open WebUI (base `openwebui`, creada automáticamente al inicio mediante `./init-db.sh`).
 * `qdrant` (`qdrant/qdrant:latest`): base de datos vectorial persistida en `qdrant-data` para indexar documentos de RAG sin consumir VRAM.
+* `searxng` (`docker.io/searxng/searxng:latest`): metabuscador web privado (servidor Granian) accesible internamente por Open WebUI en `http://searxng:8080`.
+  * El puerto se publica solo en `127.0.0.1:8080:8080` para pruebas y diagnóstico local desde el propio servidor sin exponerlo a la LAN.
+  * Monta `./searxng/settings.yml` en modo solo lectura (`:ro`) con formato `json` habilitado y `limiter: false`, recibe `SEARXNG_SECRET` desde `.env` y ejecuta el contenedor con `cap_drop: [ALL]` añadiendo únicamente `CHOWN`, `SETGID` y `SETUID`.
 
 #### 4. Servicio `litellm` (`ghcr.io/berriai/litellm:main-latest`)
 * Expone el puerto `4000` como puerta de enlace única (`/v1/chat/completions` y UI en `/ui`).
@@ -292,13 +347,16 @@ volumes:
 #### 5. Servicio `open-webui` (`ghcr.io/open-webui/open-webui:main`)
 * Expone la interfaz web en el puerto `3000` (mapeado al `8080` interno) apuntando a `http://litellm:4000/v1` con `ENABLE_OLLAMA_API=False`.
 * `DEVICE_TYPE=cpu`, `RAG_EMBEDDING_ENGINE=` y `RAG_EMBEDDING_MODEL=/models/bge-m3`: ejecuta los embeddings de RAG íntegramente en la CPU Xeon sin gastar VRAM.
-* `HF_HUB_OFFLINE=1`: garantiza operación 100 % *offline* sin intentar descargas externas.
+* `HF_HUB_OFFLINE=1`: garantiza operación 100 % *offline* para los modelos locales sin intentar descargas desde Hugging Face.
+* Variables de búsqueda web con SearXNG: `ENABLE_WEB_SEARCH=True`, `WEB_SEARCH_ENGINE=searxng`, `SEARXNG_QUERY_URL=http://searxng:8080/search?q=<query>`, `WEB_SEARCH_RESULT_COUNT=5` y `WEB_SEARCH_CONCURRENT_REQUESTS=10`.
+  * *Nota sobre `PersistentConfig`:* en una base de datos PostgreSQL existente donde ya existan las filas `web.search.*` en la tabla `config`, Open WebUI prioriza la BD sobre las variables de entorno; hay que ajustarlas desde **Admin Panel > Settings > Web Search** o borrar esas 5 filas antes de recrear `open-webui` para que vuelva a leerlas desde el entorno.
 
 #### 6. Volúmenes persistentes
 * `open-webui-data`: configuraciones, sesiones y archivos subidos en Open WebUI.
 * `postgres-data`: bases de datos relacionales `litellm` y `openwebui`.
 * `qdrant-data`: colecciones vectoriales de RAG.
 * `sglang-cache`: kernels CUDA JIT compilados (`sm120f`) en `/root/.cache/sglang` para evitar recompilar ~14 minutos en reinicios o recreaciones del contenedor.
+* `searxng-cache`: caché persistente interna de SearXNG en `/var/cache/searxng`.
 
 ---
 
@@ -320,14 +378,31 @@ volumes:
    ```
    *(Espera hasta ver `The server is fired up and ready to roll!`. En el primer arranque compilará los kernels JIT para Blackwell `sm120f` durante ~15 minutos; en los siguientes arranques con el volumen `sglang-cache` tardará ~2-3 minutos).*
 
+   *Tip para cambios solo en búsqueda web / interfaz (sin reiniciar los motores de GPU):*
+   ```bash
+   docker compose up -d --no-deps searxng open-webui
+   curl -sS "http://127.0.0.1:8080/search?q=docker&format=json" | head -c 400
+   ```
+
 3. **Crear las claves de los desarrolladores en LiteLLM:**
    * Abre `http://172.16.0.20:4000/ui` e inicia sesión con `admin` y el valor de `UI_PASSWORD` en `.env`.
    * Ve a **Virtual Keys > Create New Key**, genera una clave por usuario (`dev-1`, `dev-2`...), asígnales ambos modelos y pon un límite recomendado de **60 RPM** y **2 peticiones simultáneas** (`max_parallel_requests: 2`).
 
-4. **Activar visión y RAG híbrido en Open WebUI:**
+4. **Configurar Open WebUI (Visión, RAG optimizado en CPU, Búsqueda Web, Built-in Tools y Métricas):**
    * Abre `http://172.16.0.20:3000` (el primer usuario que se registre será el administrador).
-   * En **Workspace > Models > `gemma-4-chat`**, marca la casilla **Vision** y guarda.
-   * En **Admin Panel > Settings > Documents**, activa **Hybrid Search**, pon `Chunk Size` en `1000` y `Chunk Overlap` en `150`.
+   * **Visión (`Workspace > Models > gemma-4-chat`):** marca la casilla **Vision** y guarda.
+   * **RAG / Documentos (`Admin Panel > Settings > Documents`):**
+     * Activa **Hybrid Search**.
+     * Configura **`Chunk Size: 2000`**, **`Chunk Overlap: 200`** y **`Embedding Batch Size: 32`** (aprovecha mejor los núcleos Xeon que el valor por defecto `1`).
+     * **Desactiva `PDF Extract Images (OCR)`** para PDFs con texto seleccionable nativo (evita ejecutar RapidOCR sobre cada diagrama/imagen en CPU).
+   * **Búsqueda web con SearXNG y optimización de contexto (`Workspace > Models > gemma-4-chat`):**
+     * Verifica que en **Admin Panel > Settings > Web Search** esté activo `searxng` con la URL interna `http://searxng:8080/search?q=<query>`.
+     * En `gemma-4-chat`, configura **`Function Calling: Native`** y marca **`Default Features: Web Search`**.
+     * En **`Built-in Tools`**, deja activas únicamente **`web_search`**, **`knowledge`** y **`time`**, y desactiva el resto (`calendar`, `automations`, `notes`, `tasks`, `memory`, `chats`, `code_interpreter`, `user_input`, `files`, `notifications`, `subagents`, `channels`, `image_generation`). Con todas activas, Open WebUI inyecta ~5.700 tokens de esquemas JSON en cada petición.
+     * *(Tras modificar `Built-in Tools` o metadatos del modelo en BD, recarga la pestaña con `F5` para refrescar la caché `GET /api/models`.)*
+   * **Métricas por petición (tokens, velocidad `tok/s`, TTFT y latencia):**
+     * Habilita la capacidad **`Usage`** (`meta.capabilities.usage = true`) en `gemma-4-chat` para que Open WebUI solicite `stream_options: {"include_usage": true}` a LiteLLM/SGLang.
+     * Instala y activa el filtro global **`request_metrics`** (`Admin Panel > Functions`, tipo `filter`, activo y global): mide `t_start`, primer token (`TTFT`) y fin de generación, enriquece el campo `usage` del icono de información `(i)` con `response_token/s`, `prompt_token/s`, `total_duration` y `approximate_total`, y emite la línea de estado `⚡ tok/s · TTFT · tokens (in / out) · duración` en cada respuesta.
 
 5. **Configurar VS Code (extensión Continue) en los equipos del equipo (`~/.continue/config.yaml`):**
    ```yaml
@@ -368,6 +443,7 @@ volumes:
 * **Límites de memoria del host (`ulimit`):** Si SGLang reporta error al fijar memoria en RAM (`mlock`), verifica en el servidor anfitrión que `/etc/security/limits.conf` tenga `* soft memlock unlimited` y `* hard memlock unlimited`. En contenedor Docker con `ulimits.memlock: -1`, `RLIMIT_MEMLOCK` queda ilimitado (`VmLck` ~97,6 GB con HiCache activo).
 * **System prompts compartidos:** Para maximizar el *cache hit* de **RadixAttention** y los 100 GB de **HiCache**, coloca siempre las reglas fijas del equipo al principio del prompt (usando `.continue/rules/` en Git y modelos preconfigurados en Open WebUI) sin variables dinámicas como la hora o el nombre de usuario.
 * **Escalado a 40 usuarios:** Para autocompletado (`llama-autocomplete`), si llegáis a 40 puestos simultáneos, cambia `--parallel 16` por `--parallel 32` y sube `debounceDelay` en Continue a `500` ms. Para chat (`gemma-4-chat`), mantén `max_parallel_requests: 2` por clave o en cola de LiteLLM para evitar paginación excesiva de expertos por PCIe.
+* **Subidas de PDF grandes y reinicios de Open WebUI:** los embeddings con `bge-m3` en CPU para manuales extensos (decenas de MB / miles de páginas) tardan varios minutos. **No reinicies `open-webui`** mientras haya archivos en estado `pending`, ya que Open WebUI no reanuda automáticamente trabajos interrumpidos tras un reinicio (habría que limpiar la fila `pending` en PostgreSQL y el fichero en `/app/backend/data/uploads/`).
 * **Copias de seguridad:** Programa un *backup* periódico de los volúmenes Docker `postgres-data`, `qdrant-data` y `open-webui-data`.
 
 ---
@@ -394,6 +470,7 @@ Medición obtenida sobre el servidor Xeon (`172.16.0.20`, RTX 5070 Ti 16 GB, `47
 | **`open-webui`** | `1,03 GiB` | `0,22 %` | Interfaz web + motor RAG en CPU (`bge-m3`) |
 | **`llama-coder`** | `343,1 MiB` | `0,07 %` | Servidor HTTP + buffers |
 | **`ai-postgres`** | `96,7 MiB` | `0,02 %` | Base de datos relacional |
+| **`searxng`** | `~97 MiB` | `0,02 %` | Metabuscador web privado (Granian) para Open WebUI |
 | **`openwebui-qdrant`** | `60,4 MiB` | `0,01 %` | Base de datos vectorial |
 
 > **Nota:** Con `paged_experts`, **todo el cálculo de Gemma 4 se ejecuta en la GPU** (no en la CPU); la RAM del Xeon se usa para almacenar los expertos MoE que no están en los 16 *slots* activos de VRAM y los ~93 GiB de caché KV de HiCache.
