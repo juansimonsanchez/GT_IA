@@ -31,7 +31,7 @@ Desplegar, securizar y documentar una infraestructura de **Inteligencia Artifici
 │   ├── Ollama/                                    # Docker Compose: Ollama + warmup + Open WebUI
 │   ├── vLLM/                                      # Docker Compose: vLLM (Qwen2.5-7B-AWQ) + Open WebUI
 │   ├── sglang/                                    # Docker Compose: SGLang (Gemma 4 26B A4B) + Open WebUI
-│   ├── SGlang-Llama/                              # Stack de producción: SGLang + llama.cpp (autocompletado y embeddings) + LiteLLM + PostgreSQL + Qdrant + Open WebUI + SearXNG
+│   ├── SGlang-Llama/                              # Stack de producción: SGLang (Gemma 4 12B diario / 26B perfil 26b) + llama.cpp (autocompletado y embeddings) + LiteLLM + PostgreSQL + Qdrant + Open WebUI + SearXNG
 │   ├── llama-cpp/                                 # Docker Compose: llama.cpp (autocompletado + Gemma 4) + Open WebUI
 │   ├── LMDeploy/                                  # Docker Compose: LMDeploy (TurboMind) + Open WebUI
 │   ├── tensorRT/                                  # Docker Compose: TensorRT-LLM + Open WebUI

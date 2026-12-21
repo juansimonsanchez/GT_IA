@@ -6,6 +6,7 @@ services:
   sglang-chat:
     image: lmsysorg/sglang:dev
     container_name: sglang-gemma4-12b
+    init: true
     restart: unless-stopped
     # Permite compartir memoria entre host y contenedor (crítico para PyTorch/CUDA)
     ipc: host
@@ -45,7 +46,8 @@ services:
       --schedule-policy lpm
       --context-length 32768
       --kv-cache-dtype fp8_e4m3
-      --mem-fraction-static 0.78
+      --swa-full-tokens-ratio 0.30
+      --mem-fraction-static 0.85
       --max-running-requests 16
       --reasoning-parser gemma4
       --tool-call-parser gemma4
@@ -58,6 +60,7 @@ services:
     profiles: ["26b"]
     image: lmsysorg/sglang:dev
     container_name: sglang-gemma4-26b
+    init: true
     restart: unless-stopped
     ipc: host
     cap_add:

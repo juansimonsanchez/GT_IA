@@ -8,7 +8,8 @@ Esta guía recoge la arquitectura completa, la configuración real verificada y 
 
 | Servicio | Motor / Tecnología | Función | Consumo Hardware en Producción |
 | :--- | :--- | :--- | :--- |
-| **`sglang-chat`** | SGLang `dev` (GPTQ INT4 G64 + Marlin + Paged Experts + HiCache) | Chat, código complejo y visión (`Gemma 4 26B A4B`). | **~12,4 GiB VRAM** (`16/128` expertos residentes + KV Cache FP8) + **~110,9 GiB RAM** (128 expertos paginados + ~93 GiB HiCache `mlock`). |
+| **`sglang-chat`** *(perfil diario)* | SGLang `dev` (`Gemma 4 12B QAT W4A16`, **100 % VRAM**) | Chat, código y visión de alta concurrencia (`gemma-4-chat`). | **`12.020 MiB + 276 MiB` VRAM** (`8,78 GB` pesos + `1,75 GB` KV FP8: `32,7k` Full / `9,8k` SWA) + **`99,5 GiB` RAM** (HiCache `mlock`). |
+| **`sglang-chat-26b`** *(perfil `--profile 26b`)* | SGLang `dev` (GPTQ INT4 G64 + Marlin + Paged Experts) | Uso puntual de máxima calidad (`Gemma 4 26B A4B`, mismo alias `gemma-4-chat`). | **~12,7 GiB VRAM** (`16/128` expertos residentes) + **~111,0 GiB RAM** (128 expertos + HiCache). |
 | **`llama-autocomplete`** | `llama.cpp` server (GGUF Q4_K_M) | Autocompletado FIM en VS Code (`Qwen2.5-Coder 1.5B`). | **~2,1 GiB VRAM** (`2.166 MiB`, 16 *slots* paralelos de 2048 tokens) + **~644 MiB RAM**. |
 | **`llama-embed`** | `llama.cpp` server (`GGUF Q4_K_M`, `--embeddings --pooling cls`) | Embeddings RAG multilingües (`BAAI/bge-m3`, 1024 dims, API `/v1/embeddings`). | **`~510 MiB VRAM`** (`2` *slots* paralelos de `2.048` tokens) + **`~412 MiB RAM`** (reposo). |
 | **`litellm`** | LiteLLM Proxy | API Gateway único, claves por usuario, límites y métricas. | **CPU + ~4,36 GiB RAM** (4 *workers*). |
@@ -23,9 +24,10 @@ Esta guía recoge la arquitectura completa, la configuración real verificada y 
 
 Crea un directorio para el despliegue (por ejemplo, `~/SGlang-llama`) y verifica que los tres modelos locales estén descargados en `/srv/ai-models` con estos nombres exactos:
 
-1. `/srv/ai-models/Gemma-4-26B-A4B-GPTQ-INT4-G64` *(carpeta del modelo GPTQ INT4 `group_size=64` para SGLang)*
-2. `/srv/ai-models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf` *(archivo GGUF para `llama.cpp`)*
-3. `/srv/ai-models/bge-m3-q4_k_m.gguf` *(archivo GGUF `Q4_K_M` de `gpustack/bge-m3-GGUF` para embeddings RAG en GPU mediante `llama.cpp`)*
+1. `/srv/ai-models/Gemma-4-12B-it-qat-w4a16-ct` *(modelo diario oficial QAT W4A16, `9,6 GB`, 100 % VRAM para SGLang)*
+2. `/srv/ai-models/Gemma-4-26B-A4B-GPTQ-INT4-G64` *(modelo bajo demanda `--profile 26b`, GPTQ INT4 `group_size=64` para SGLang)*
+3. `/srv/ai-models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf` *(archivo GGUF para `llama.cpp`)*
+4. `/srv/ai-models/bge-m3-q4_k_m.gguf` *(archivo GGUF `Q4_K_M` de `gpustack/bge-m3-GGUF` para embeddings RAG en GPU mediante `llama.cpp`)*
 
 ### Descarga de modelos desde Hugging Face
 
@@ -36,19 +38,32 @@ Si aún no tienes los modelos en `/srv/ai-models`, crea un entorno virtual liger
 python3 -m venv ~/.venv-hf
 ~/.venv-hf/bin/pip install --upgrade huggingface_hub
 
-# 2. Descargar Gemma 4 26B A4B GPTQ INT4 G64 (SGLang)
+# 2. Descargar Gemma 4 12B QAT W4A16 (perfil diario 100% VRAM) y aplicar ajuste de audio_config
+HF_XET_HIGH_PERFORMANCE=1 ~/.venv-hf/bin/hf download \
+  google/gemma-4-12B-it-qat-w4a16-ct \
+  --local-dir /srv/ai-models/Gemma-4-12B-it-qat-w4a16-ct
+python3 -c "
+import json, shutil
+p = '/srv/ai-models/Gemma-4-12B-it-qat-w4a16-ct/config.json'
+shutil.copy2(p, p + '.orig')
+c = json.load(open(p))
+c['audio_config']['output_proj_dims'] = 640
+json.dump(c, open(p, 'w'), indent=2)
+"
+
+# 3. Descargar Gemma 4 26B A4B GPTQ INT4 G64 (perfil bajo demanda --profile 26b)
 HF_XET_HIGH_PERFORMANCE=1 ~/.venv-hf/bin/hf download \
   InfiniCloud/gemma-4-26B-A4B-it-GPTQ-INT4-G64 \
   --local-dir /srv/ai-models/Gemma-4-26B-A4B-GPTQ-INT4-G64
 
-# 3. Descargar BAAI/bge-m3 Q4_K_M GGUF (Embeddings RAG en GPU con llama.cpp)
+# 4. Descargar BAAI/bge-m3 Q4_K_M GGUF (Embeddings RAG en GPU con llama.cpp)
 HF_XET_HIGH_PERFORMANCE=1 ~/.venv-hf/bin/hf download \
   gpustack/bge-m3-GGUF \
   bge-m3-Q4_K_M.gguf \
   --local-dir /srv/ai-models/gguf
 ln -sf gguf/bge-m3-Q4_K_M.gguf /srv/ai-models/bge-m3-q4_k_m.gguf
 
-# 4. Descargar Qwen2.5-Coder 1.5B Instruct Q4_K_M GGUF (llama.cpp)
+# 5. Descargar Qwen2.5-Coder 1.5B Instruct Q4_K_M GGUF (llama.cpp)
 HF_XET_HIGH_PERFORMANCE=1 ~/.venv-hf/bin/hf download \
   Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF \
   qwen2.5-coder-1.5b-instruct-q4_k_m.gguf \
@@ -101,7 +116,7 @@ Unifica ambos motores en un único endpoint OpenAI-compatible, lee la clave inte
 model_list:
   - model_name: gemma-4-chat
     litellm_params:
-      model: openai//models/Gemma-4-26B-A4B-GPTQ-INT4-G64
+      model: openai/gemma-4-chat
       api_base: http://sglang-chat:30000/v1
       api_key: os.environ/INTERNAL_API_KEY
 
@@ -114,7 +129,7 @@ model_list:
 litellm_settings:
   drop_params: true
   modify_params: true
-  request_timeout: 120
+  request_timeout: 300
   turn_off_message_logging: true
 ```
 
@@ -144,7 +159,8 @@ search:
 services:
   sglang-chat:
     image: lmsysorg/sglang:dev
-    container_name: sglang-gemma4
+    container_name: sglang-gemma4-12b
+    init: true
     restart: unless-stopped
     ipc: host
     cap_add:
@@ -166,7 +182,55 @@ services:
       - HF_TOKEN=${HF_TOKEN}
     command: >
       python3 -m sglang.launch_server
+      --model-path /models/Gemma-4-12B-it-qat-w4a16-ct
+      --served-model-name gemma-4-chat
+      --host 0.0.0.0
+      --port 30000
+      --api-key ${INTERNAL_API_KEY}
+      --quantization compressed-tensors
+      --enable-hierarchical-cache
+      --hicache-size 100
+      --schedule-policy lpm
+      --context-length 32768
+      --kv-cache-dtype fp8_e4m3
+      --swa-full-tokens-ratio 0.30
+      --mem-fraction-static 0.85
+      --max-running-requests 16
+      --reasoning-parser gemma4
+      --tool-call-parser gemma4
+
+  sglang-chat-26b:
+    profiles: ["26b"]
+    image: lmsysorg/sglang:dev
+    container_name: sglang-gemma4-26b
+    init: true
+    restart: unless-stopped
+    ipc: host
+    cap_add:
+      - SYS_NICE
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    networks:
+      default:
+        aliases:
+          - sglang-chat
+    volumes:
+      - /srv/ai-models:/models:ro
+      - sglang-cache:/root/.cache/sglang
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      - HF_TOKEN=${HF_TOKEN}
+    command: >
+      python3 -m sglang.launch_server
       --model-path /models/Gemma-4-26B-A4B-GPTQ-INT4-G64
+      --served-model-name gemma-4-chat
       --host 0.0.0.0
       --port 30000
       --api-key ${INTERNAL_API_KEY}
@@ -353,25 +417,20 @@ volumes:
 
 ### F. Documentación del `docker-compose.yml`
 
-#### 1. Servicio `sglang-chat` (`lmsysorg/sglang:dev`)
-* **Red y recursos del contenedor:**
-  * `ipc: host`: comparte memoria compartida del host para PyTorch/NCCL sin límites estrechos de `/dev/shm`.
-  * `cap_add: [SYS_NICE]`: permite al proceso ajustar afinidad/política de memoria NUMA en el host Xeon.
-  * `ulimits: memlock: -1` y `stack: 67108864`: habilita fijación ilimitada de memoria en RAM (`mlock`), imprescindible para los ~93 GiB de HiCache y los expertos paginados.
-  * `volumes`: monta `/srv/ai-models` en modo solo lectura (`:ro`) y persiste `/root/.cache/sglang` en el volumen `sglang-cache` para conservar los 21 kernels CUDA JIT compilados (`sm120f`).
-  * `deploy.resources.reservations.devices`: asigna 1 GPU NVIDIA al contenedor.
-* **Parámetros de arranque (`sglang.launch_server`):**
-  * `--model-path /models/Gemma-4-26B-A4B-GPTQ-INT4-G64`: apunta al checkpoint cuantizado en `compressed-tensors` INT4 (`group_size=64`).
-  * `--quantization compressed-tensors` y `--moe-runner-backend marlin`: combina la lectura del formato `compressed-tensors` con los kernels MoE de Marlin (`CompressedTensorsWNA16MarlinMoEMethod`), compatibles con activación `gelu` de Gemma 4.
-  * `--enable-paged-experts` y `--paged-experts-num-resident 16`: mantiene los **128 expertos MoE** en RAM del Xeon (`11,5 GiB`) y fija **16 expertos residentes por capa en VRAM**, trayendo los demás bajo demanda por PCIe 4.0.
-  * `--enable-hierarchical-cache` y `--hicache-size 100`: extiende RadixAttention con una caché jerárquica en RAM de hasta `100 GB` (`10,35 GiB` para capas Full + `82,78 GiB` para capas SWA).
-  * `--schedule-policy lpm`: prioriza peticiones con prefijo común más largo (*Longest Prefix Match*) para maximizar *cache hits* en RadixAttention/HiCache.
-  * `--context-length 32768`: ventana de contexto máxima de `32K` tokens.
-  * `--kv-cache-dtype fp8_e4m3`: cuantiza el KV cache en FP8 para duplicar los tokens en VRAM (`56.332` tokens Full / `45.065` tokens SWA).
-  * `--mem-fraction-static 0.82`: reserva el 82 % de la GPU para pesos residentes + KV cache (`~12,4 GiB`), dejando margen para `llama-coder` (`~2,1 GiB`).
-  * `--max-running-requests 8`: límite duro de peticiones concurrentes dentro del planificador de SGLang.
-  * `--reasoning-parser gemma4`: separa los bloques de razonamiento de Gemma 4 en `reasoning_content`.
-  * `--tool-call-parser gemma4`: habilita el *parsing* de llamadas a herramientas (*native function calling*) para integrar herramientas nativas como `search_web` y `knowledge`.
+#### 1. Servicios `sglang-chat` (perfil diario 12B) y `sglang-chat-26b` (`--profile 26b`)
+* **Alternancia transparente sin tocar clientes:** ambos contenedores comparten `--served-model-name gemma-4-chat`, el puerto interno `30000` y el alias de red Docker `sglang-chat` (y se ha quitado `sglang-chat` de `litellm.depends_on`), de modo que **LiteLLM, Open WebUI y Continue no requieren ningún cambio** al alternar entre modelos.
+* **Red y recursos comunes:**
+  * `init: true`: evita procesos *zombie* de PyTorch/SGLang al detener o alternar entre contenedores.
+  * `ipc: host`, `cap_add: [SYS_NICE]`, `ulimits: memlock: -1` y `stack: 67108864`: imprescindibles para CUDA/NCCL, política NUMA en el host Xeon y la fijación en RAM (`mlock`) de los `100 GB` de HiCache.
+  * `volumes`: `/srv/ai-models:/models:ro` y `sglang-cache:/root/.cache/sglang` (conserva kernels JIT compilados para `sm120f`).
+* **Perfil diario `sglang-chat` (`sglang-gemma4-12b` — `Gemma 4 12B QAT W4A16`, 100 % VRAM):**
+  * Sin `--enable-paged-experts`: los `8,78 GB` de pesos residen **íntegramente en la GPU** para máxima concurrencia y contextos largos.
+  * `--kv-cache-dtype fp8_e4m3`, `--swa-full-tokens-ratio 0.30` y `--mem-fraction-static 0.85`: en Gemma 4 12B las capas Full solo cuestan `~9 KB/token` frente a `~157 KB/token` en las capas SWA. Ajustar el ratio a `0.30` y subir la fracción a `0.85` permite alojar **`32.678` tokens Full y `9.803` tokens SWA** (`1,75 GB` KV FP8) en VRAM + **`1,74M` Full / `523k` SWA** en `100 GB` HiCache en RAM, dejando **`665 MiB` libres** en GPU.
+  * `--max-running-requests 16`: atiende las **16 peticiones simultáneas en una sola oleada** sin colas.
+* **Perfil bajo demanda `sglang-chat-26b` (`sglang-gemma4-26b` — `Gemma 4 26B A4B GPTQ INT4`, `--profile 26b`):**
+  * `--moe-runner-backend marlin`, `--enable-paged-experts` y `--paged-experts-num-resident 16`: mantiene los **128 expertos MoE** en RAM (`11,5 GiB`) y fija **16 residentes por capa en VRAM**.
+  * `--max-running-requests 8` y `--mem-fraction-static 0.82`: pensado para tareas puntuales de 1–2 usuarios con máxima calidad.
+* **Parsers comunes:** `--reasoning-parser gemma4`, `--tool-call-parser gemma4` y `--schedule-policy lpm`.
 
 #### 2. Servicio `llama-autocomplete` (`ghcr.io/ggml-org/llama.cpp:server-cuda`)
 * `--n-gpu-layers 99`: carga todas las capas del modelo `Qwen2.5-Coder 1.5B` en la RTX 5070 Ti (`~2,1 GiB` VRAM).
@@ -434,6 +493,19 @@ volumes:
    ```
    *(Espera hasta ver `The server is fired up and ready to roll!`. En el primer arranque compilará los kernels JIT para Blackwell `sm120f` durante ~15 minutos; en los siguientes arranques con el volumen `sglang-cache` tardará ~2-3 minutos).*
 
+   *Tip para alternar entre Gemma 4 12B (diario) y Gemma 4 26B A4B (uso puntual) sin reiniciar LiteLLM, Open WebUI ni llama.cpp:*
+   ```bash
+   # Pasar al modelo 26B A4B (bajo demanda)
+   cd ~/SGlang-llama
+   docker stop sglang-gemma4-12b && docker rm sglang-gemma4-12b
+   docker compose --profile 26b up -d --no-deps sglang-chat-26b
+
+   # Volver al modelo 12B (diario, 100% VRAM)
+   cd ~/SGlang-llama
+   docker stop sglang-gemma4-26b && docker rm sglang-gemma4-26b
+   docker compose up -d --no-deps sglang-chat
+   ```
+
    *Tip para cambios solo en búsqueda web / interfaz (sin reiniciar los motores de GPU):*
    ```bash
    docker compose up -d --no-deps searxng open-webui
@@ -467,7 +539,7 @@ volumes:
    schema: v1
 
    models:
-     - name: Gemma 4 26B (Chat / Vision)
+     - name: Gemma 4 (Chat / Vision — 12B diario / 26B perfil 26b)
        provider: openai
        model: gemma-4-chat
        apiBase: http://172.16.0.20:4000/v1
@@ -507,24 +579,24 @@ volumes:
     * **2ª pasada (colección Conocimiento `Bases de datos`):** completada en **`4 min 32 s`** (`19:27:01` → `19:31:33`, **`11.990` vectores** guardados en `open-webui_knowledge`).
   * **Solo se indexa una vez:** cuando termina y se guarda en Qdrant, las búsquedas RAG en el chat son instantáneas (milisegundos) y persisten aunque se reinicie el servidor.
   * **No reinicies `open-webui` ni `llama-embed`** mientras haya archivos en estado `pending` o `processing`, ya que Open WebUI no reanuda automáticamente trabajos interrumpidos tras un reinicio (habría que limpiar la fila `pending` en PostgreSQL y el fichero en `/app/backend/data/uploads/`).
-* **Margen de VRAM en la RTX 5070 Ti:** con `sglang-gemma4`, `llama-coder` y `llama-embed` activos simultáneamente quedan **~189 MiB libres** (los tres servicios preasignan memoria estática). Si en cargas intensivas con Visión necesitas más margen, basta bajar `--mem-fraction-static` en `sglang-chat` de `0.82` a `0.78` para liberar `~650 MiB`.
+* **Margen de VRAM en la RTX 5070 Ti:** con el perfil diario `sglang-gemma4-12b`, `llama-coder` y `llama-embed` activos simultáneamente quedan **`665 MiB` libres** (margen cómodo para cargas intensivas y Visión). Al activar puntualmente `--profile 26b` (`sglang-gemma4-26b`), quedan `~189–201 MiB` libres (si fuera necesario más margen en 26B, bajar `--mem-fraction-static` de `0.82` a `0.78` libera `~650 MiB`).
 * **Copias de seguridad:** Programa un *backup* periódico de los volúmenes Docker `postgres-data`, `qdrant-data` y `open-webui-data`.
 
 ---
 
 ## 6. Reparto real verificado en GPU y CPU/RAM
 
-Medición obtenida sobre el servidor dual Xeon Bronze 3204 (`172.16.0.20`, RTX 5070 Ti 16 GB, `470,1 GiB` RAM) con el stack completo operativo (`sglang-chat` con `Gemma-4-26B-A4B-GPTQ-INT4-G64`, `marlin`, `paged_experts` 16/128 y HiCache de 100 GB fijado en RAM; `llama-coder` con `Qwen2.5-Coder 1.5B` Q4_K_M; `llama-embed` con `bge-m3` Q4_K_M):
+Medición obtenida sobre el servidor dual Xeon Bronze 3204 (`172.16.0.20`, RTX 5070 Ti 16 GB, `470,1 GiB` RAM) con el stack completo operativo (**perfil diario:** `sglang-gemma4-12b` con `Gemma-4-12B-it-qat-w4a16-ct` **100 % VRAM** y HiCache de `100 GB` en RAM; `llama-coder` con `Qwen2.5-Coder 1.5B` Q4_K_M; `llama-embed` con `bge-m3` Q4_K_M):
 
 ### GPU (RTX 5070 Ti — `16.303 MiB` totales)
 
-* **Usado:** `15.650 MiB` (~15,3 GiB) · **Libre:** `~189 MiB`
+* **Usado:** `15.174 MiB` (~14,8 GiB) · **Libre:** **`665 MiB`**
 
 | Servicio / Proceso | VRAM usada | Qué tiene en GPU |
 | :--- | :---: | :--- |
-| **`sglang-chat`** (`sglang::scheduler` + `python3`) | **`12.460 MiB` + `278 MiB`** | `5,72 GB` pesos residentes (capas densas, visión y **16/128 expertos MoE** por capa) + `4,84 GB` KV Cache FP8 (`56,3k` tokens full / `45,0k` SWA) + `0,50 GB` CUDA graphs + overhead CUDA/Triton |
+| **`sglang-gemma4-12b`** (`sglang::scheduler` + `python3`) | **`12.020 MiB` + `276 MiB`** | `8,78 GB` pesos completos (`Gemma 4 12B QAT W4A16`, **0 paginación**) + `1,75 GB` KV Cache FP8 (`32.678` tokens Full / `9.803` SWA) + `0,62 GB` CUDA graphs + overhead CUDA/Triton |
 | **`llama-coder`** (`/app/llama-server`) | **`2.166 MiB`** | Modelo `Qwen2.5-Coder 1.5B` completo (`--n-gpu-layers 99`) + 16 *slots* |
-| **`llama-embed`** (`/app/llama-server`) | **`510 MiB`** | Modelo `BAAI/bge-m3` `Q4_K_M` completo (`--n-gpu-layers 99`, `--embeddings --pooling cls`) + 2 *slots* de `2.048` tokens |
+| **`llama-embed`** (`/app/llama-server`) | **`498 MiB`** | Modelo `BAAI/bge-m3` `Q4_K_M` completo (`--n-gpu-layers 99`, `--embeddings --pooling cls`) + 2 *slots* de `2.048` tokens |
 
 ![Salida de nvidia-smi en el servidor con el stack completo en ejecución](./img/servidor-nvidia-smi.png)
 
@@ -532,22 +604,20 @@ Medición obtenida sobre el servidor dual Xeon Bronze 3204 (`172.16.0.20`, RTX 5
 
 ![Salida de docker ps en el servidor con el stack completo en ejecución](./img/servidor-docker-ps.png)
 
-> *Nota sobre la captura:* `llama-embed` aparecía temporalmente como `(unhealthy)` porque heredaba el *healthcheck* por defecto de la imagen (`localhost:8080/health`) en lugar de `8081`, y no se recreó durante una indexación activa en curso. El `healthcheck` correcto (`http://localhost:8081/health`) ya está incluido en `docker-compose.yml` y pasa a `(healthy)` al recrear el contenedor.
-
 ### CPU / RAM del servidor (`470,1 GiB` totales)
 
 | Servicio | RAM usada | % RAM | Qué tiene en RAM / CPU |
 | :--- | :---: | :---: | :--- |
-| **`sglang-chat`** | **`111,0 GiB`** | `23,62 %` | Repositorio completo de los **128 expertos MoE** (`11,5 GiB` paginados hacia GPU por PCIe) + **HiCache fijado con `mlock`** (`10,35 GiB` Full + `82,78 GiB` SWA) |
-| **`litellm-proxy`** | `4,36 GiB` | `0,93 %` | Proxy API (4 workers) |
-| **`open-webui`** | `~669 MiB` | `0,14 %` | Interfaz web + cliente RAG en reposo (`OMP_NUM_THREADS=6`) |
-| **`llama-coder`** | `644,1 MiB` | `0,13 %` | Servidor HTTP + buffers |
-| **`llama-embed`** | `411,5 MiB` | `0,09 %` | Servidor HTTP de embeddings (`bge-m3` Q4_K_M) |
-| **`openwebui-qdrant`** | `224,5 MiB` | `0,05 %` | Base de datos vectorial |
-| **`ai-postgres`** | `103,0 MiB` | `0,02 %` | Base de datos relacional |
+| **`sglang-gemma4-12b`** | **`99,49 GiB`** | `21,17 %` | **HiCache fijado con `mlock`** (`14,29 GiB` Full / `1,74M` tokens + `85,71 GiB` SWA / `523k` tokens) |
+| **`litellm-proxy`** | `4,28 GiB` | `0,91 %` | Proxy API (4 workers) |
+| **`open-webui`** | `1,54 GiB` | `0,33 %` | Interfaz web + cliente RAG (`OMP_NUM_THREADS=6`) |
+| **`llama-coder`** | `647,4 MiB` | `0,13 %` | Servidor HTTP + buffers |
+| **`llama-embed`** | `386,0 MiB` | `0,08 %` | Servidor HTTP de embeddings (`bge-m3` Q4_K_M) |
+| **`openwebui-qdrant`** | `360,1 MiB` | `0,07 %` | Base de datos vectorial (`~24k` vectores totales) |
+| **`ai-postgres`** | `127,6 MiB` | `0,03 %` | Base de datos relacional |
 | **`searxng`** | `96,8 MiB` | `0,02 %` | Metabuscador web privado (Granian) para Open WebUI |
 
-> **Nota:** Con `paged_experts`, **todo el cálculo de Gemma 4 se ejecuta en la GPU** (no en la CPU); la RAM del Xeon se usa para almacenar los expertos MoE que no están en los 16 *slots* activos de VRAM y los ~93 GiB de caché KV de HiCache.
+> **Nota:** En el perfil diario (`sglang-gemma4-12b`), **tanto los pesos como el cálculo de Gemma 4 12B residen al 100 % en la GPU**; la RAM del Xeon solo se usa para los `100 GB` de caché KV jerárquica (HiCache). En el perfil bajo demanda (`--profile 26b`), la RAM aloja además los 128 expertos MoE (`11,5 GiB`) paginados hacia la GPU por PCIe.
 
 ### Comandos rápidos de monitorización
 
@@ -585,13 +655,48 @@ Para lograr ejecutar **Gemma 4 26B A4B** junto con **Qwen2.5-Coder 1.5B** dentro
 3. **Permiso NUMA (`cap_add: [SYS_NICE]`):** añadido para eliminar las restricciones de política de memoria NUMA en el host Xeon.
 4. **Persistencia de caché JIT (`sglang-cache:/root/.cache/sglang`):** en el primer arranque en Blackwell (`sm_120f`), SGLang compila 21 kernels CUDA con `nvcc` durante la captura de CUDA graphs (`853,65 s` / ~14,2 minutos). Al persistir `/root/.cache/sglang` en un volumen Docker, ese tiempo bajó a **`22,73 s`** en prefill y **`1,79 s`** en decode.
 
+### C. Ajuste aplicado al perfil diario `Gemma 4 12B QAT W4A16` (`google/gemma-4-12B-it-qat-w4a16-ct`)
+1. **Corrección de `audio_config.output_proj_dims` en `config.json`:** el checkpoint oficial define `audio_embed_dim: 640` sin `output_proj_dims`, por lo que `transformers` / `gemma4_unified.py` asumía `1536` y fallaba en carga con `AssertionError: Attempted to load weight (torch.Size([3840, 640])) into parameter (torch.Size([3840, 1536]))`. Añadir `"output_proj_dims": 640` en `audio_config` (con respaldo `config.json.orig`) resuelve el problema por completo.
+2. **Rebalanceo del *pool* KV híbrido (`--swa-full-tokens-ratio 0.30` + `--mem-fraction-static 0.85`):** con los valores por defecto (`0.8` y `0.78`), el 94 % del presupuesto KV iba a capas SWA (`~157 KB/tok`) dejando solo `6.670` tokens Full (`~9 KB/tok`) y `1.637 MiB` sin usar. Con `0.30` y `0.85`, el *pool* GPU sube a **`32.678` tokens Full y `9.803` SWA** (`1,75 GB` FP8, ~5× más capacidad) manteniendo **`665 MiB` libres**.
+3. **Contenedores con `init: true`:** añadido en `sglang-chat` y `sglang-chat-26b` para evitar procesos *zombie* de PyTorch/SGLang al detener o alternar perfiles.
+
 ---
 
 ## 8. Benchmark de velocidad y concurrencia
 
 Pruebas ejecutadas directamente contra el proxy LiteLLM (`http://localhost:4000/v1/chat/completions`, *streaming* SSE con `include_usage`) sobre el servidor en producción (`172.16.0.20`):
 
-### A. `gemma-4-chat` (`Gemma-4-26B-A4B-GPTQ-INT4-G64`, `max_tokens=128`)
+### A. Perfil diario — `Gemma 4 12B QAT W4A16` (`100 %` VRAM, sin `paged_experts`)
+
+#### A1. Barrido de concurrencia (`max_tokens=128`, prompt de `benchmark.sh`, `346` tokens entrada)
+
+| Concurrencia | Peticiones OK | Pared total | TTFT medio | Latencia total media | Decode / usuario | Efectiva / usuario | ITL media | Throughput agregado |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1 usuario** | `1 / 1` | `2,072 s` | `0,797 s` | `2,070 s` | **`100,58 tok/s`** | `61,84 tok/s` | `10,02 ms` | `61,79 tok/s` |
+| **2 usuarios** | `2 / 2` | `1,989 s` | `0,416 s` | `1,845 s` | **`90,57 tok/s`** | `69,79 tok/s` | `11,26 ms` | `128,71 tok/s` |
+| **4 usuarios** | `4 / 4` | `4,490 s` | `2,882 s` | `4,438 s` | **`83,28 tok/s`** | `28,84 tok/s` | `12,25 ms` | `114,03 tok/s` |
+| **8 usuarios** | `8 / 8` | `2,031 s` | `0,228 s` | `1,954 s` | **`74,20 tok/s`** | `65,55 tok/s` | `13,59 ms` | **`504,31 tok/s`** |
+| **16 usuarios** | **`16 / 16`** | **`2,300 s`** | **`0,319 s`** *(p95 `0,352 s`)* | **`2,181 s`** | **`68,81 tok/s`** *(mín `66,0`)* | **`58,73 tok/s`** | **`14,66 ms`** | **`890,43 tok/s`** |
+
+#### A2. Pruebas largas con `benchmark.sh` (`max_tokens=2048`)
+
+| Escenario | Peticiones OK | Pared total | Tokens totales | Decode / usuario | ITL media | Latencia total | Throughput agregado |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1 usuario** | `1 / 1` | `25,35 s` | `2.048` | **`80,79 tok/s`** | **`12,38 ms`** | `25,35 s` | `80,79 tok/s` |
+| **16 usuarios** | **`16 / 16`** | **`50,77 s`** | **`32.768`** | **`54,70 tok/s`** *(`40,8–69,8`)* | **`19,21 ms`** | `39,32 s` *(`29,3–50,2 s`)* | **`645,47 tok/s`** |
+
+*(GPU bajo estrés de 16 usuarios × `2.048` tokens: `98–100 %`, `15.174 MiB` usados / `665 MiB` libres, `55–60 °C`, `185–197 W`, `0` errores, `0` OOM. Nota: `benchmark.sh` inicia el cronómetro tras abrir la conexión HTTP, por lo que su `TTFT` solo mide el primer evento SSE; el TTFT real end-to-end medido en A1 fue `0,319 s` para 16 usuarios).*
+
+#### A3. Efecto de RadixAttention + HiCache en `Gemma 4 12B` (`2.451` tokens de prefijo común, `max_tokens=32`)
+
+| Estado de caché | Tokens prompt | TTFT | Latencia total | Velocidad efectiva | Velocidad decode |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Cold (1ª petición)** | `2.451` | `0,828 s` | `1,224 s` | `26,15 tok/s` | `80,75 tok/s` |
+| **Warm (2ª petición, prefijo reutilizado)** | `2.451` | **`0,173 s`** *(-79 %, **4,8×**)* | **`0,565 s`** *(~2,2× más rápida)* | `56,60 tok/s` | `81,54 tok/s` |
+
+### B. Perfil bajo demanda (`--profile 26b`) — `Gemma 4 26B A4B` (`paged_experts` 16/128)
+
+#### B1. `gemma-4-chat` 26B (`max_tokens=128`)
 
 | Concurrencia | Peticiones OK | TTFT medio | Latencia total media | Velocidad por usuario (decode) | Velocidad efectiva por usuario | Throughput agregado |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -601,26 +706,8 @@ Pruebas ejecutadas directamente contra el proxy LiteLLM (`http://localhost:4000/
 | **8 usuarios** | `8 / 8` | `0,749 s` | `32,238 s` | `4,03 tok/s` | `3,97 tok/s` | `31,68 tok/s` |
 | **16 usuarios** | `16 / 16` | `16,943 s` *(2ª ola: `31,1 s`)* | `44,670 s` *(máx `58,4 s`)* | **`4,62 tok/s`** | `3,16 tok/s` | `35,05 tok/s` |
 
-#### Detalle de las pruebas de 16 usuarios concurrentes (prompt de `benchmark.sh`, `346` tokens de entrada)
-
-* **Prueba 1 — `max_tokens=128` (vía LiteLLM `:4000`, `16 / 16` OK en `58,435 s`, `2.048` tokens totales):**
-  * **Métricas globales:** `TTFT` medio `16,94 s` (mín `2,16 s`, p50 `17,03 s`, p95 `31,15 s`, máx `31,16 s`) · `Decode` medio `27,73 s` · `ITL` media **`218,3 ms`** (mín `213,6 ms`, máx `226,5 ms`) · velocidad decode/usuario `4,62 tok/s` (mín `4,45`, máx `4,72`) · throughput agregado **`35,05 tok/s`**.
-  * **Dos oleadas exactas** (por `--max-running-requests 8` en SGLang):
-    * *Oleada 1 (8 usuarios):* TTFT `2,16–2,99 s`, decode `27,96–28,76 s` (`4,45–4,58 tok/s`), total `30,88–31,13 s`.
-    * *Oleada 2 (8 usuarios en cola):* TTFT **`31,07–31,16 s`**, decode `27,13–27,31 s` (`4,69–4,72 tok/s`), total `58,19–58,43 s`.
-  * **GPU:** utilización `30–53 %`, VRAM estable en `15.638 MiB` usados / `201 MiB` libres, `41–42 °C`, `47–49 W`.
-
-* **Prueba 2 — Estrés con `benchmark.sh` (`max_tokens=2048`, límite de pared `240 s`, `0 / 16` completadas):**
-  * **8 peticiones (Oleada 2, en cola de SGLang):** expiraron exactamente a los **`180,4 s`** con `[Error de conexión]: timed out` (`timeout=180` de `urllib.request.urlopen` en `benchmark.sh` mientras la oleada 1 seguía ocupando los 8 *slots*).
-  * **8 peticiones (Oleada 1, activas en SGLang):** siguieron emitiendo sin errores hasta el corte de `240 s` (`rc=124`). Según la telemetría interna de SGLang (`#running-req: 8`, `#queue-req: 8 → 0`), el `gen throughput` agregado fue estable en **`27,01–27,96 tok/s`** (`~3,4–3,5 tok/s` por usuario), por lo que cada oleada de `2.048` tokens habría necesitado **`~9,5–10 min`** (~`19–20 min` para las 16 peticiones).
-  * **GPU:** utilización `52–64 %`, VRAM fija en `15.638 MiB` usados / `201 MiB` libres, `43–46 °C`, `50–52 W`, `0` OOM ni errores en LiteLLM.
-
-### B. Efecto de RadixAttention + HiCache en `gemma-4-chat` (~2.226 tokens de prefijo común)
-
-| Estado de caché | Tokens prompt | TTFT | Latencia total (32 tokens salida) | Velocidad efectiva | Velocidad decode |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Cold (1ª petición)** | `2.226` | `1,657 s` | `2,634 s` | `12,15 tok/s` | `31,75 tok/s` |
-| **Warm (2ª petición, prefijo reutilizado)** | `2.228` | **`0,466 s`** *(-72 %)* | **`1,342 s`** *(~2× más rápida)* | `23,85 tok/s` | `35,39 tok/s` |
+* **Prueba de estrés 16 usuarios (`benchmark.sh`, `max_tokens=2048`, límite `240 s`):** **`0 / 16`** completadas en `240 s` (8 peticiones en cola caducaron a los `180,4 s` por el *timeout* de `benchmark.sh`; las 8 activas rindieron **`27,01–27,96 tok/s` agregados / `~3,4–3,5 tok/s` por usuario**, necesitando **`~9,5–10 min` por oleada**).
+* **RadixAttention + HiCache 26B (`2.226` tokens prefijo, `max_tokens=32`):** Cold TTFT `1,657 s` (`2,634 s` total) → Warm TTFT **`0,466 s`** *(-72 %)* (`1,342 s` total).
 
 ### C. `qwen-coder-autocomplete` (`Qwen2.5-Coder 1.5B Q4_K_M`, 16 *slots*, `max_tokens=64`)
 
@@ -642,21 +729,19 @@ Medición en vivo sobre el manual completo de MySQL 8.0 (`refman-8.0-en.pdf`, **
 | **2ª pasada (colección Conocimiento `Bases de datos`)** | `19:27:01` → `19:31:33` | **`4 min 32 s`** | **`11.990` vectores** guardados en `open-webui_knowledge` (`status: completed`) |
 | **Total real** | `19:18:42` → `19:31:33` | **`12 min 51 s`** | Frente a **>6 h sin terminar** (`~15–20 h` est.) en CPU FP32 (`~0,33 chunks/s`) |
 
-### E. Comparativa con pruebas anteriores de `benchmark.sh`: SGLang actual vs Ollama y SGLang anterior
+### E. Comparativa global con `benchmark.sh`: SGLang actual (`12B` vs `26B`) vs Ollama y SGLang anterior
 
-Referencia cruzada con las mediciones previas documentadas en [`docs/02-fase-pruebas-motores.md`](../../docs/02-fase-pruebas-motores.md) y [`docs/04-informe-rendimiento-motores.md`](../../docs/04-informe-rendimiento-motores.md) sobre el mismo servidor (`172.16.0.20`, RTX 5070 Ti 16 GB) usando el mismo script `benchmark.sh`:
+Referencia cruzada con las mediciones previas documentadas en [`docs/02-fase-pruebas-motores.md`](../../docs/02-fase-pruebas-motores.md) y [`docs/04-informe-rendimiento-motores.md`](../../docs/04-informe-rendimiento-motores.md) sobre el mismo servidor (`172.16.0.20`, RTX 5070 Ti 16 GB):
 
-| Motor y modelo | VRAM / Arquitectura | 1 usr: Decode | 1 usr: TTFT | Concurrencia (8–16–30 usr) | Throughput agregado | Estabilidad bajo carga |
+| Motor y modelo | Arquitectura VRAM | 1 usr: Decode | 1 usr (`2.048` tok) | Concurrencia (`16 / 30` usr) | Throughput agregado | Estabilidad bajo carga |
 | :--- | :--- | :---: | :---: | :--- | :---: | :--- |
-| **Ollama anterior** (`qwen2.5:7b`) | 100 % en VRAM (motor dedicado) | **`128,44 tok/s`** (`15,95 s` / `2.048` tok, ITL `7,79 ms`) | `0,0002 s` | `10 / 30` usr (`benchmark.sh`): secuencial/desigual (`46,80–112,08 tok/s` por turno) | N/A *(ejecución secuencial)* | Baja (truncamientos `1.511–1.892` tok) |
-| **SGLang anterior** (`Qwen2.5-7B-Instruct-AWQ`) | 100 % en VRAM (motor dedicado) | `25,94 tok/s` (`75,07 s` / `1.947` tok, ITL `38,58 ms`) | `0,0003 s` | `10 / 30` usr (`benchmark.sh`): **`22,10–22,69 tok/s`/hilo** (`~87,7 s` / `1.991` tok) | **`~660 tok/s`** *(30 usr)* | Alta (salidas consistentes) |
-| **SGLang actual** (`Gemma-4-26B-A4B-GPTQ-INT4-G64` + Marlin) | **`paged_experts` 16/128** + HiCache 100 GB (comparte 16 GB con `llama-coder` y `llama-embed`) | **`41,53 tok/s`** (`max_tokens=128`) | `0,820 s` *(warm: `0,466 s`)* | `8–16` usr: **`4,03–4,62 tok/s`/hilo** (`128` tok); `~3,4–3,5 tok/s` (`2.048` tok, 8 en cola) | **`27–39 tok/s`** *(según longitud/concurrencia)* | Sin OOM (`15.638 MiB` fijos), pero **cola/timeouts** en salidas largas masivas |
-
-* **Por qué cambian los números frente a las pruebas previas:**
-  * **En monousuario (1 usuario)**, el SGLang actual con **Gemma 4 26B A4B** es **1,6× más rápido** que el SGLang anterior con `Qwen2.5-7B-AWQ` (`41,53` vs `25,94 tok/s`), gracias a que es un modelo MoE (solo ~4B parámetros activos por token) acelerado con kernels Marlin INT4, ofreciendo además mucha mayor calidad de respuesta y visión.
-  * **En alta concurrencia (8–16–30 usuarios)**, el SGLang anterior (`7B` 100 % residente en VRAM) escalaba hasta **`~660 tok/s` agregados** porque no paginaba pesos. En el stack actual, **112 de los 128 expertos MoE por capa residen en RAM del Xeon**; cuando varios usuarios simultáneos activan expertos distintos, el cuello de botella pasa a ser el ancho de banda PCIe 4.0, limitando el throughput agregado a **`~27–39 tok/s`** (por encima del modo secuencial errático de Ollama en estabilidad, pero muy lejos de un modelo 7B alojado entero en VRAM).
+| **Ollama anterior** (`qwen2.5:7b`) | 100 % VRAM (motor dedicado) | **`128,44 tok/s`** | `15,95 s` (`7,79 ms` ITL) | `10 / 30` usr: secuencial/desigual (`46,8–112,1 tok/s`/turno) | N/A *(secuencial)* | Baja (truncamientos `1.511–1.892` tok) |
+| **SGLang anterior** (`Qwen2.5-7B-Instruct-AWQ`) | 100 % VRAM (motor dedicado) | `25,94 tok/s` | `75,07 s` (`38,58 ms` ITL) | `10 / 30` usr: `22,1–22,7 tok/s`/hilo (`~87,7 s`) | `~660 tok/s` *(30 usr)* | Alta |
+| **SGLang `26B`** (`Gemma-4-26B-A4B`, perfil `26b`) | **`paged_experts` 16/128** + HiCache (comparte 16 GB) | `41,53 tok/s` *(`128` tok)* | — | `16` usr `128` tok: **`4,62 tok/s`** (`58,4 s`); `2.048` tok: **`0/16` en `240 s`** | **`27–39 tok/s`** | Sin OOM, pero **cola/timeouts** en salidas largas |
+| **SGLang `12B` diario** (`Gemma-4-12B-QAT-W4A16`) | **100 % VRAM** (`32,7k` Full / `9,8k` SWA) + HiCache (comparte 16 GB) | **`100,58 tok/s`** *(`128` tok)* | **`80,79 tok/s` en `25,35 s`** (`12,38 ms` ITL) | `16` usr `128` tok: **`68,81 tok/s` (`2,30 s`)**; `2.048` tok: **`54,70 tok/s` (`50,77 s`)** | **`890,4 tok/s`** *(`128` tok)* · **`645,5 tok/s`** *(`2.048` tok)* | **Excelente (`16/16` OK, `665 MiB` VRAM libres)** |
 
 ### F. Conclusiones operativas de velocidad y contextos largos
+* **Perfil diario `Gemma 4 12B` (100 % VRAM):** el salto frente a `26B` con `paged_experts` es masivo: **`25,4×` menos tiempo total** en 16 usuarios × `128` tokens (`2,30 s` vs `58,44 s`), **`53×` menor TTFT** (`0,319 s` vs `16,94 s`), **`14,9×` más velocidad por usuario** (`68,81` vs `4,62 tok/s`) y **`16/16` OK en `50,77 s`** incluso generando `2.048` tokens por alumno (`32.768` tokens totales a **`645,47 tok/s`** agregados), **superando incluso al SGLang anterior de 7B AWQ** (`80,8` vs `25,9 tok/s` en 1 usr y `890` vs `660 tok/s` globales) con un modelo más capaz y multimodal (visión).
+* **Perfil bajo demanda `Gemma 4 26B A4B` (`--profile 26b`):** queda reservado para sesiones puntuales de 1–2 usuarios que busquen la máxima calidad (`9,64/10` en el benchmark docente) sin reiniciar LiteLLM ni Open WebUI.
 * **Autocompletado (`qwen-coder-autocomplete`):** sobresaliente hasta **16 peticiones simultáneas** (`95–282 ms` de primer token y `39–259 tok/s` por usuario), suficiente para cubrir cómodamente a **20–40 desarrolladores** gracias al *debounce* de VS Code.
-* **Chat y código complejo (`gemma-4-chat`):** ofrece una experiencia muy fluida con **1 a 2 peticiones simultáneas** (**`21–41 tok/s`** en generación, TTFT `< 0,85 s`). Con **4–16 peticiones simultáneas**, el intercambio de expertos por PCIe baja la velocidad por usuario a **`4,0–4,7 tok/s`** (`~27–35 tok/s` agregados), y con salidas de `2.048` tokens la cola de `--max-running-requests 8` provoca *timeouts* de `180 s`. Conviene mantener `max_parallel_requests: 2` en LiteLLM y usar *system prompts* fijos para aprovechar la ganancia de **3,56× en TTFT** de RadixAttention + HiCache.
-* **Contextos y respuestas largas:** priorizar **RAG** (`llama-embed` + Qdrant) frente a volcar documentos completos al prompt; subir `request_timeout` en LiteLLM (`300–600 s`) para evitar cortes en respuestas largas; si solo trabajan 1–2 usuarios con prompts >32K, se puede elevar `--context-length` (p. ej. `65536`) bajando `--max-running-requests` a `4`; y si se requieren **16–30 alumnos simultáneos con respuestas largas fluidas**, la solución es usar un modelo que quepa **100 % en VRAM sin `paged_experts`** (ej. 7B–12B cuantizado) o ampliar a una GPU de 24–32 GB VRAM.
+* **Contextos largos:** con `--swa-full-tokens-ratio 0.30` y `--mem-fraction-static 0.85`, `Gemma 4 12B` ya aloja **`32.678` tokens Full** en VRAM + **`100 GB` HiCache** en RAM (`-79 %` TTFT en hits) y convive con `665 MiB` libres; para manuales muy extensos (como MySQL 8.0, `11.990` vectores), seguir combinándolo con **RAG (`llama-embed` + Qdrant)** mantiene las respuestas en `< 1 s`.
