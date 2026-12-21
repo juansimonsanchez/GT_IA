@@ -1,26 +1,51 @@
 services:
+  # ==========================================================================
+  # Motor principal de chat y visión: SGLang (Gemma 4 26B A4B GPTQ INT4)
+  # Usa expertos paginados y HiCache en RAM para encajar un modelo MoE en 16 GB VRAM
+  # ==========================================================================
   sglang-chat:
     image: lmsysorg/sglang:dev
     container_name: sglang-gemma4
     restart: unless-stopped
+    # Permite compartir memoria entre host y contenedor (crítico para PyTorch/CUDA)
     ipc: host
+    # Permite ajustar prioridades de hilos/procesos para reducir latencia
     cap_add:
       - SYS_NICE
+    # Sin límite de memoria bloqueada (mlock para HiCache en RAM) y stack de 64 MiB
     ulimits:
       memlock: -1
       stack: 67108864
     volumes:
+      # Modelos locales montados en solo lectura desde el almacenamiento compartido
       - /srv/ai-models:/models:ro
+      # Caché interna de kernels compilados y artefactos de SGLang
       - sglang-cache:/root/.cache/sglang
     deploy:
       resources:
         reservations:
           devices:
+            # Asignación de 1 GPU NVIDIA mediante nvidia-container-toolkit
             - driver: nvidia
               count: 1
               capabilities: [gpu]
     environment:
+      # Token de Hugging Face cargado desde .env (para modelos con licencia)
       - HF_TOKEN=${HF_TOKEN}
+    # Argumentos del servidor SGLang (compatible con OpenAI, protegido con INTERNAL_API_KEY):
+    #   --model-path                 Ruta local del modelo MoE cuantizado GPTQ INT4 (group_size=64)
+    #   --host / --port              Escucha en todas las interfaces en el puerto interno 30000
+    #   --api-key                    Clave interna compartida con LiteLLM
+    #   --quantization               Formato real del modelo (compressed-tensors)
+    #   --moe-runner-backend marlin  Kernel Marlin optimizado para inferencia MoE INT4
+    #   --enable-paged-experts       Pagina expertos entre RAM y VRAM (16 residentes en GPU)
+    #   --enable-hierarchical-cache  HiCache de 100 GiB en RAM del sistema para prefijos
+    #   --schedule-policy lpm        Prioriza peticiones con prefijo más largo coincidente
+    #   --context-length 32768       Contexto máximo de 32K tokens
+    #   --kv-cache-dtype fp8_e4m3    Caché KV en FP8 para reducir a la mitad su VRAM
+    #   --mem-fraction-static 0.82   Reserva ~82% de la VRAM para pesos y caché KV
+    #   --max-running-requests 8     Hasta 8 peticiones concurrentes simultáneas
+    #   --reasoning-parser gemma4    Separa tokens de razonamiento del contenido final
     command: >
       python3 -m sglang.launch_server
       --model-path /models/Gemma-4-26B-A4B-GPTQ-INT4-G64
@@ -40,19 +65,33 @@ services:
       --max-running-requests 8
       --reasoning-parser gemma4
 
+  # ==========================================================================
+  # Motor ligero de autocompletado de código: llama.cpp (Qwen2.5-Coder 1.5B)
+  # ==========================================================================
   llama-autocomplete:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda
     container_name: llama-coder
     restart: unless-stopped
     volumes:
+      # Modelos GGUF montados en solo lectura desde el servidor
       - /srv/ai-models:/models:ro
     deploy:
       resources:
         reservations:
           devices:
+            # Comparte la GPU NVIDIA reservando solo ~2,1 GiB VRAM
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+    # Argumentos del servidor llama.cpp para autocompletado FIM en VS Code / Continue:
+    #   --model / --alias            Archivo GGUF Q4_K_M y alias expuesto en la API
+    #   --host / --port              Escucha internamente en el puerto 8080
+    #   --api-key                    Clave interna validada por LiteLLM
+    #   --n-gpu-layers 99            Descarga todas las capas posibles a GPU
+    #   --ctx-size 32768             Contexto total compartido entre los slots paralelos
+    #   --parallel 16                Hasta 16 autocompletados simultáneos en aula
+    #   --cont-batching              Batching continuo para reducir latencia
+    #   --flash-attn on              Activa Flash Attention en CUDA
     command: >
       --model /models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf
       --alias qwen2.5-coder-1.5b
@@ -65,66 +104,103 @@ services:
       --cont-batching
       --flash-attn on
 
+  # ==========================================================================
+  # Base de datos relacional (PostgreSQL 16) para LiteLLM y Open WebUI
+  # ==========================================================================
   postgres-db:
     image: postgres:16-alpine
     container_name: ai-postgres
     restart: unless-stopped
     environment:
+      # Usuario administrador y contraseña definida en .env
       - POSTGRES_USER=aiadmin
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      # Base de datos inicial para LiteLLM (init-db.sh crea además la de Open WebUI)
       - POSTGRES_DB=litellm
     volumes:
+      # Almacenamiento persistente de las bases de datos
       - postgres-data:/var/lib/postgresql/data
+      # Script de inicialización que crea la base de datos 'openwebui' en el primer arranque
       - ./init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
 
+  # ==========================================================================
+  # Base de datos vectorial (Qdrant) para documentos RAG de Open WebUI
+  # ==========================================================================
   qdrant:
     image: qdrant/qdrant:latest
     container_name: openwebui-qdrant
     restart: unless-stopped
     volumes:
+      # Persistencia de colecciones y embeddings vectoriales
       - qdrant-data:/qdrant/storage
 
+  # ==========================================================================
+  # API Gateway unificado (LiteLLM Proxy)
+  # Centraliza claves por usuario, cuotas, métricas y enrutado hacia los motores
+  # ==========================================================================
   litellm:
     image: ghcr.io/berriai/litellm:main-latest
     container_name: litellm-proxy
     restart: unless-stopped
     ports:
+      # Único endpoint API expuesto al exterior (http://host:4000/v1 y /ui)
       - "4000:4000"
     environment:
+      # Cadena de conexión a la base de datos de LiteLLM en PostgreSQL
       - DATABASE_URL=postgresql://aiadmin:${POSTGRES_PASSWORD}@postgres-db:5432/litellm
+      # Clave maestra para administración y generación de claves virtuales
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+      # Credenciales de acceso al panel web de administración (/ui)
       - UI_USERNAME=admin
       - UI_PASSWORD=${UI_PASSWORD}
+      # Clave interna usada para autenticarse ante SGLang y llama.cpp
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
+      # Permite gestionar y persistir modelos desde la UI en PostgreSQL
       - STORE_MODEL_IN_DB=True
     volumes:
+      # Configuración estática de modelos y timeouts en solo lectura
       - ./litellm_config.yaml:/app/config.yaml:ro
+    # Arranca el proxy con 4 procesos worker para atender múltiples peticiones simultáneas
     command: --config /app/config.yaml --port 4000 --num_workers 4
     depends_on:
       - postgres-db
       - sglang-chat
       - llama-autocomplete
 
+  # ==========================================================================
+  # Interfaz web para usuarios y motor RAG en CPU (Open WebUI + bge-m3)
+  # ==========================================================================
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
     container_name: open-webui
     restart: unless-stopped
     ports:
+      # Interfaz web accesible en http://host:3000
       - "3000:8080"
     environment:
+      # Conecta Open WebUI a través del proxy LiteLLM usando la clave maestra
       - OPENAI_API_BASE_URL=http://litellm:4000/v1
       - OPENAI_API_KEY=${LITELLM_MASTER_KEY}
+      # Desactiva la búsqueda de Ollama para evitar errores en los logs
       - ENABLE_OLLAMA_API=False
+      # Usa PostgreSQL (sin bloqueos de SQLite) para usuarios, chats y configuración
       - DATABASE_URL=postgresql://aiadmin:${POSTGRES_PASSWORD}@postgres-db:5432/openwebui
+      # Usa Qdrant como almacenamiento vectorial para RAG
       - VECTOR_DB=qdrant
       - QDRANT_URI=http://qdrant:6333
+      # Ejecuta los embeddings RAG en CPU para no consumir VRAM de la GPU
       - DEVICE_TYPE=cpu
+      # Cadena vacía = usa sentence-transformers local en lugar de API externa
       - RAG_EMBEDDING_ENGINE=
+      # Modelo de embeddings local BAAI/bge-m3 montado en /models
       - RAG_EMBEDDING_MODEL=/models/bge-m3
+      # Modo 100% offline: impide descargas desde Hugging Face en producción
       - HF_HUB_OFFLINE=1
       - HF_TOKEN=${HF_TOKEN}
     volumes:
+      # Datos locales persistentes de Open WebUI (archivos subidos, caché, etc.)
       - open-webui-data:/app/backend/data
+      # Modelos compartidos en solo lectura (incluye /models/bge-m3)
       - /srv/ai-models:/models:ro
     depends_on:
       - litellm
@@ -132,7 +208,11 @@ services:
       - qdrant
 
 volumes:
+  # Persistencia de archivos y datos de Open WebUI
   open-webui-data:
+  # Persistencia de PostgreSQL (tablas de LiteLLM y Open WebUI)
   postgres-data:
+  # Persistencia de colecciones vectoriales de Qdrant
   qdrant-data:
+  # Caché persistente de kernels y compilaciones de SGLang
   sglang-cache:

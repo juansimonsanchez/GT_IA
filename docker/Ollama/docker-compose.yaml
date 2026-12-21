@@ -1,26 +1,39 @@
 services:
+  # ==========================================================================
+  # Motor de inferencia Ollama (modelos cuantizados en formato GGUF)
+  # ==========================================================================
   ollama:
     image: ollama/ollama:latest
     container_name: ollama
     restart: unless-stopped
     ports:
+      # Puerto de la API de Ollama en el host (compatible con OpenAI y VS Code)
       - "11434:11434"
     volumes:
+      # Almacenamiento persistente compartido en el host para los modelos descargados
       - /srv/ai-models/ollama:/root/.ollama
     environment:
+      # Activa Flash Attention para reducir el uso de VRAM y acelerar la atención
       - OLLAMA_FLASH_ATTENTION=1
+      # Cuantiza la caché KV a 8 bits para ampliar el contexto con menor consumo de VRAM
       - OLLAMA_KV_CACHE_TYPE=q8_0
+      # Reserva ~256 MiB libres en GPU para evitar desbordamientos a RAM
       - OLLAMA_GPU_OVERHEAD=268435456
+      # Número máximo de modelos cargados simultáneamente en GPU
       - OLLAMA_MAX_LOADED_MODELS=2
+      # Longitud de contexto por defecto en tokens
       - OLLAMA_CONTEXT_LENGTH=8192
+      # -1 mantiene el modelo cargado indefinidamente en VRAM tras su uso
       - OLLAMA_KEEP_ALIVE=-1
     deploy:
       resources:
         reservations:
           devices:
+            # Asigna todas las GPUs NVIDIA disponibles mediante nvidia-container-toolkit
             - driver: nvidia
               count: all
               capabilities: [gpu]
+    # Comprueba que Ollama responda antes de iniciar los servicios dependientes
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 5s
@@ -28,12 +41,17 @@ services:
       retries: 15
       start_period: 10s
 
+  # ==========================================================================
+  # Contenedor de precarga inicial (warmup) de ejecución única
+  # Precarga gemma4:26b-iq4xs en VRAM para que la primera consulta sea rápida
+  # ==========================================================================
   ollama-warmup:
     image: curlimages/curl:latest
     container_name: ollama-warmup
     depends_on:
       ollama:
         condition: service_healthy
+    # Se ejecuta una sola vez al levantar el stack y después se detiene
     restart: "no"
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -47,21 +65,30 @@ services:
 
         echo "Listo: modelos creados y gemma4 residente en VRAM."
 
+  # ==========================================================================
+  # Interfaz web para usuarios (Open WebUI)
+  # ==========================================================================
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
     container_name: open-webui
     restart: unless-stopped
     ports:
+      # Interfaz web accesible en http://localhost:3000
       - "3000:8080"
     volumes:
+      # Volumen persistente para usuarios, historiales de chat y documentos RAG
       - open_webui_data:/app/backend/data
     environment:
+      # Conecta Open WebUI al contenedor de Ollama por la red interna de Docker
       - OLLAMA_BASE_URL=http://ollama:11434
+      # Modelo seleccionado por defecto al abrir un nuevo chat
       - DEFAULT_MODELS=gemma4:26b-iq4xs
     depends_on:
       ollama:
         condition: service_healthy
 
 volumes:
+  # Volumen declarado para datos de Ollama (actualmente se usa bind mount a /srv/ai-models/ollama)
   ollama_data:
+  # Almacén persistente de Open WebUI (usuarios, chats y base de conocimiento)
   open_webui_data:

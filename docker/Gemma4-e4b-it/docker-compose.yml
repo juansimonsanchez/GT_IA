@@ -1,20 +1,27 @@
 services:
+  # ==========================================================================
   # MODELO MULTIMODAL: GEMMA 4 E4B INSTRUCT (Visión + Texto + Razonamiento)
+  # Servido mediante vLLM con cuantización FP8
+  # ==========================================================================
   vllm-gemma-vision:
     image: vllm/vllm-openai:latest
     container_name: vllm-gemma4-backend
     restart: unless-stopped
+    # Permite compartir memoria entre host y contenedor (crítico para PyTorch/CUDA)
     ipc: host
     volumes:
+      # Reutiliza la caché local compartida de modelos de Hugging Face
       - /srv/ai-models/huggingface:/root/.cache/huggingface
     deploy:
       resources:
         reservations:
           devices:
+            # Asignación de 1 GPU NVIDIA mediante nvidia-container-toolkit
             - driver: nvidia
               count: 1
               capabilities: [gpu]
     ports:
+      # Puerto de la API de vLLM (compatible con el estándar OpenAI)
       - "8000:8000"
     env_file:
       # Carga el archivo .env tanto si las carpetas están directamente en ~/ como dentro de docker/
@@ -23,21 +30,23 @@ services:
       - path: ../../.env
         required: false
     environment:
+      # Evita la fragmentación de VRAM reservando bloques dinámicos en CUDA
       - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
     command: [
-      "google/gemma-4-e4b-it",
-      "--port", "8000",
-      "--quantization", "fp8",
-      "--dtype", "half",
-      "--gpu-memory-utilization", "0.93",
-      "--max-model-len", "8192",
-      "--trust-remote-code",
-      "--limit-mm-per-prompt", "{\"image\":2,\"video\":0,\"audio\":0}",
+      "google/gemma-4-e4b-it",         # Identificador del modelo multimodal en Hugging Face
+      "--port", "8000",                # Puerto interno del servidor API
+      "--quantization", "fp8",         # Cuantización FP8 para reducir VRAM manteniendo precisión
+      "--dtype", "half",               # Precisión FP16 para operaciones no cuantizadas
+      "--gpu-memory-utilization", "0.93", # Reserva el 93% de la VRAM para pesos y caché KV
+      "--max-model-len", "8192",       # Longitud máxima de contexto en tokens
+      "--trust-remote-code",           # Permite ejecutar código personalizado del repositorio
+      "--limit-mm-per-prompt", "{\"image\":2,\"video\":0,\"audio\":0}", # Límite multimodal: hasta 2 imágenes por prompt
       "--enable-auto-tool-choice",     # AÑADIDO: Permite el modo auto de Open WebUI
       "--tool-call-parser", "hermes",  # AÑADIDO: Parser compatible que suele funcionar bien como fallback
-      "--enable-prefix-caching",
-      "--uvicorn-log-level", "info"
+      "--enable-prefix-caching",       # Reutiliza caché KV de prefijos comunes entre peticiones
+      "--uvicorn-log-level", "info"    # Nivel de detalle de logs del servidor HTTP
     ]
+    # Rotación de logs para evitar llenar el disco del servidor
     logging:
       driver: "json-file"
       options:
@@ -46,19 +55,28 @@ services:
     networks:
       - ai-network
 
+  # ==========================================================================
+  # Interfaz web para usuarios (Open WebUI)
+  # ==========================================================================
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
     container_name: open-webui-frontend
     restart: unless-stopped
     ports:
+      # Interfaz web accesible en http://localhost:3000
       - "3000:8080"
     volumes:
+      # Volumen persistente para usuarios, historiales de chat y documentos RAG
       - openwebui_storage:/app/backend/data
     environment:
+      # Conecta Open WebUI al backend de Gemma 4 en vLLM por la red interna
       - OPENAI_API_BASE_URL=http://vllm-gemma-vision:8000/v1
+      # vLLM no requiere API Key por defecto, pero el cliente exige un valor no vacío
       - OPENAI_API_KEY=none
+      # Habilita autenticación y permite el registro de nuevos usuarios
       - WEBUI_AUTH=True
       - ENABLE_SIGNUP=True
+      # Muestra estadísticas (tokens/s, latencia) al final de cada respuesta
       - SHOW_GENERATION_DETAILS=True
     depends_on:
       - vllm-gemma-vision
@@ -66,8 +84,10 @@ services:
       - ai-network
 
 networks:
+  # Red privada para la comunicación interna entre Open WebUI y vLLM
   ai-network:
     driver: bridge
 
 volumes:
+  # Almacén persistente de Open WebUI
   openwebui_storage:

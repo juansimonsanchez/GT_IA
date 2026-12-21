@@ -1,18 +1,25 @@
 services:
+  # ==========================================================================
+  # MODELO MULTIMODAL: Qwen2.5-VL-7B-Instruct-AWQ (Visión + Texto)
+  # Servido mediante vLLM con cuantización AWQ (4 bits)
+  # ==========================================================================
   vllm:
     image: vllm/vllm-openai:latest
     container_name: vllm-backend
     restart: unless-stopped
     volumes:
+      # Reutiliza la caché local compartida de modelos de Hugging Face
       - /srv/ai-models/huggingface:/root/.cache/huggingface
     deploy:
       resources:
         reservations:
           devices:
+            # Asignación de 1 GPU NVIDIA mediante nvidia-container-toolkit
             - driver: nvidia
               count: 1
               capabilities: [gpu]
     ports:
+      # Puerto de la API de vLLM (compatible con el estándar OpenAI)
       - "8000:8000"
     env_file:
       # Carga el archivo .env tanto si las carpetas están directamente en ~/ como dentro de docker/
@@ -24,19 +31,20 @@ services:
       # Ayuda a evitar la fragmentación de memoria reportada en el log
       - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
     command: [
-      "Qwen/Qwen2.5-VL-7B-Instruct-AWQ",
-      "--port", "8000",
-      "--quantization", "awq",
-      "--kv-cache-memory", "5946600448", 
-      "--gpu-memory-utilization", "0.85",
-      "--max-model-len", "8192",
-      "--trust-remote-code",
-      "--limit-mm-per-prompt", "{\"image\":2,\"video\":0,\"audio\":0}",
+      "Qwen/Qwen2.5-VL-7B-Instruct-AWQ",    # Identificador del modelo multimodal en Hugging Face
+      "--port", "8000",                     # Puerto interno del servidor API
+      "--quantization", "awq",              # Cuantización AWQ a 4 bits
+      "--kv-cache-memory", "5946600448",    # Memoria fija para caché KV (~5,5 GiB)
+      "--gpu-memory-utilization", "0.85",   # Reserva el 85% de la VRAM para pesos y caché KV
+      "--max-model-len", "8192",            # Longitud máxima de contexto en tokens
+      "--trust-remote-code",                # Permite ejecutar código personalizado del repositorio
+      "--limit-mm-per-prompt", "{\"image\":2,\"video\":0,\"audio\":0}", # Límite multimodal: hasta 2 imágenes por prompt
       "--enable-auto-tool-choice",          # Reintroducido para Open WebUI
       "--tool-call-parser", "hermes",       # Reintroducido para Open WebUI
-      "--enable-prefix-caching",  
-      "--uvicorn-log-level", "warning"
+      "--enable-prefix-caching",            # Reutiliza caché KV de prefijos comunes entre peticiones
+      "--uvicorn-log-level", "warning"      # Reduce el ruido de logs dejando avisos y errores
     ]
+    # Rotación de logs para evitar llenar el disco del servidor
     logging:
       driver: "json-file"
       options:
@@ -45,19 +53,28 @@ services:
     networks:
       - ai-network
 
+  # ==========================================================================
+  # Interfaz web para usuarios (Open WebUI)
+  # ==========================================================================
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
     container_name: open-webui-frontend
     restart: unless-stopped
     ports:
+      # Interfaz web accesible en http://localhost:3000
       - "3000:8080"
     volumes:
+      # Volumen persistente para usuarios, historiales de chat y documentos RAG
       - openwebui_storage:/app/backend/data
     environment:
+      # Conecta Open WebUI al backend de vLLM por su endpoint OpenAI
       - OPENAI_API_BASE_URL=http://vllm:8000/v1
+      # vLLM no requiere API Key por defecto, pero el cliente exige un valor no vacío
       - OPENAI_API_KEY=none
+      # Habilita autenticación y permite el registro de nuevos usuarios
       - WEBUI_AUTH=True
       - ENABLE_SIGNUP=True
+      # Muestra estadísticas (tokens/s, latencia) al final de cada respuesta
       - SHOW_GENERATION_DETAILS=True
     depends_on:
       - vllm
@@ -65,8 +82,10 @@ services:
       - ai-network
 
 networks:
+  # Red privada para la comunicación interna entre Open WebUI y vLLM
   ai-network:
     driver: bridge
 
 volumes:
+  # Almacén persistente de Open WebUI
   openwebui_storage:
