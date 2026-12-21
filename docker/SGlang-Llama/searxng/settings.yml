@@ -1,0 +1,13 @@
+# Configuración mínima de SearXNG para integración con Open WebUI
+# Hereda todos los motores y ajustes por defecto de SearXNG
+use_default_settings: true
+
+server:
+  # La clave secreta se inyecta mediante la variable de entorno SEARXNG_SECRET
+  limiter: false
+  image_proxy: true
+
+search:
+  formats:
+    - html
+    - json

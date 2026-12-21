@@ -46,6 +46,7 @@ services:
     #   --mem-fraction-static 0.82   Reserva ~82% de la VRAM para pesos y caché KV
     #   --max-running-requests 8     Hasta 8 peticiones concurrentes simultáneas
     #   --reasoning-parser gemma4    Separa tokens de razonamiento del contenido final
+    #   --tool-call-parser gemma4    Habilita parsing de llamadas a herramientas (function calling)
     command: >
       python3 -m sglang.launch_server
       --model-path /models/Gemma-4-26B-A4B-GPTQ-INT4-G64
@@ -64,6 +65,7 @@ services:
       --mem-fraction-static 0.82
       --max-running-requests 8
       --reasoning-parser gemma4
+      --tool-call-parser gemma4
 
   # ==========================================================================
   # Motor ligero de autocompletado de código: llama.cpp (Qwen2.5-Coder 1.5B)
@@ -135,6 +137,31 @@ services:
       - qdrant-data:/qdrant/storage
 
   # ==========================================================================
+  # Metabuscador web privado (SearXNG) para búsqueda web en Open WebUI
+  # ==========================================================================
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    container_name: searxng
+    restart: unless-stopped
+    ports:
+      # Accesible localmente en el servidor para pruebas (Open WebUI usa http://searxng:8080)
+      - "127.0.0.1:8080:8080"
+    environment:
+      # Clave secreta cargada desde .env (sobrescribe server.secret_key)
+      - SEARXNG_SECRET=${SEARXNG_SECRET}
+    volumes:
+      # Configuración personalizada en solo lectura (habilita formato JSON y desactiva limiter)
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+      # Caché persistente interna de SearXNG
+      - searxng-cache:/var/cache/searxng
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+
+  # ==========================================================================
   # API Gateway unificado (LiteLLM Proxy)
   # Centraliza claves por usuario, cuotas, métricas y enrutado hacia los motores
   # ==========================================================================
@@ -197,6 +224,12 @@ services:
       # Modo 100% offline: impide descargas desde Hugging Face en producción
       - HF_HUB_OFFLINE=1
       - HF_TOKEN=${HF_TOKEN}
+      # Búsqueda web privada mediante SearXNG (red interna Docker)
+      - ENABLE_WEB_SEARCH=True
+      - WEB_SEARCH_ENGINE=searxng
+      - SEARXNG_QUERY_URL=http://searxng:8080/search?q=<query>
+      - WEB_SEARCH_RESULT_COUNT=5
+      - WEB_SEARCH_CONCURRENT_REQUESTS=10
     volumes:
       # Datos locales persistentes de Open WebUI (archivos subidos, caché, etc.)
       - open-webui-data:/app/backend/data
@@ -206,6 +239,7 @@ services:
       - litellm
       - postgres-db
       - qdrant
+      - searxng
 
 volumes:
   # Persistencia de archivos y datos de Open WebUI
@@ -216,3 +250,5 @@ volumes:
   qdrant-data:
   # Caché persistente de kernels y compilaciones de SGLang
   sglang-cache:
+  # Caché interna de SearXNG
+  searxng-cache:
