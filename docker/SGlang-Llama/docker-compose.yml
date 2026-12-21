@@ -107,6 +107,58 @@ services:
       --flash-attn on
 
   # ==========================================================================
+  # Motor de embeddings RAG en GPU: llama.cpp (BAAI/bge-m3 GGUF Q4_K_M)
+  # ==========================================================================
+  llama-embed:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: llama-embed
+    restart: unless-stopped
+    volumes:
+      # Modelos GGUF montados en solo lectura desde el servidor
+      - /srv/ai-models:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            # Comparte la GPU NVIDIA reservando ~700-850 MiB VRAM para embeddings rápidos
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    # Argumentos del servidor llama.cpp para embeddings OpenAI-compatibles (/v1/embeddings):
+    #   --model / --alias            Modelo BAAI/bge-m3 GGUF Q4_K_M (1024 dims, multilingüe)
+    #   --host / --port              Escucha internamente en el puerto 8081
+    #   --api-key                    Clave interna compartida con Open WebUI
+    #   --embeddings --pooling cls   Modo embeddings con CLS pooling nativo de bge-m3
+    #   --n-gpu-layers 99            Descarga todas las capas a GPU
+    #   --ctx-size 4096              Contexto total repartido entre 2 slots de 2048 tokens
+    #   --batch-size 2048            Tamaño de lote lógico (igual a ubatch en modo embeddings)
+    #   --ubatch-size 2048           Lote físico >= longitud máxima de cada fragmento (encoder)
+    #   --parallel 2                 Hasta 2 peticiones de embeddings concurrentes
+    #   --cont-batching              Batching continuo
+    #   --flash-attn on              Activa Flash Attention en CUDA
+    command: >
+      --model /models/bge-m3-q4_k_m.gguf
+      --alias bge-m3
+      --host 0.0.0.0
+      --port 8081
+      --api-key ${INTERNAL_API_KEY}
+      --embeddings
+      --pooling cls
+      --n-gpu-layers 99
+      --ctx-size 4096
+      --batch-size 2048
+      --ubatch-size 2048
+      --parallel 2
+      --cont-batching
+      --flash-attn on
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # ==========================================================================
   # Base de datos relacional (PostgreSQL 16) para LiteLLM y Open WebUI
   # ==========================================================================
   postgres-db:
@@ -195,7 +247,7 @@ services:
       - llama-autocomplete
 
   # ==========================================================================
-  # Interfaz web para usuarios y motor RAG en CPU (Open WebUI + bge-m3)
+  # Interfaz web para usuarios y RAG (Open WebUI + embeddings en GPU via llama-embed)
   # ==========================================================================
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
@@ -215,12 +267,19 @@ services:
       # Usa Qdrant como almacenamiento vectorial para RAG
       - VECTOR_DB=qdrant
       - QDRANT_URI=http://qdrant:6333
-      # Ejecuta los embeddings RAG en CPU para no consumir VRAM de la GPU
+      # Embeddings RAG acelerados en GPU mediante llama-embed (API compatible con OpenAI)
       - DEVICE_TYPE=cpu
-      # Cadena vacía = usa sentence-transformers local en lugar de API externa
-      - RAG_EMBEDDING_ENGINE=
-      # Modelo de embeddings local BAAI/bge-m3 montado en /models
-      - RAG_EMBEDDING_MODEL=/models/bge-m3
+      - RAG_EMBEDDING_ENGINE=openai
+      - RAG_EMBEDDING_MODEL=bge-m3
+      - RAG_OPENAI_API_BASE_URL=http://llama-embed:8081/v1
+      - RAG_OPENAI_API_KEY=${INTERNAL_API_KEY}
+      - RAG_EMBEDDING_BATCH_SIZE=8
+      - RAG_EMBEDDING_CONCURRENT_REQUESTS=2
+      # Limita hilos CPU a 1 socket NUMA (6 núcleos) para evitar contención OpenMP entre sockets
+      - OMP_NUM_THREADS=6
+      - MKL_NUM_THREADS=6
+      - OPENBLAS_NUM_THREADS=6
+      - GOMP_SPINCOUNT=0
       # Modo 100% offline: impide descargas desde Hugging Face en producción
       - HF_HUB_OFFLINE=1
       - HF_TOKEN=${HF_TOKEN}
@@ -237,6 +296,7 @@ services:
       - /srv/ai-models:/models:ro
     depends_on:
       - litellm
+      - llama-embed
       - postgres-db
       - qdrant
       - searxng
