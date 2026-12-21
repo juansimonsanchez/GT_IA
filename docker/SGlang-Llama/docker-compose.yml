@@ -1,11 +1,11 @@
 services:
   # ==========================================================================
-  # Motor principal de chat y visión: SGLang (Gemma 4 26B A4B GPTQ INT4)
-  # Usa expertos paginados y HiCache en RAM para encajar un modelo MoE en 16 GB VRAM
+  # Motor principal diario (100% VRAM): SGLang (Gemma 4 12B QAT W4A16)
+  # Perfil por defecto para máxima concurrencia y contextos largos en aula
   # ==========================================================================
   sglang-chat:
     image: lmsysorg/sglang:dev
-    container_name: sglang-gemma4
+    container_name: sglang-gemma4-12b
     restart: unless-stopped
     # Permite compartir memoria entre host y contenedor (crítico para PyTorch/CUDA)
     ipc: host
@@ -32,24 +32,59 @@ services:
     environment:
       # Token de Hugging Face cargado desde .env (para modelos con licencia)
       - HF_TOKEN=${HF_TOKEN}
-    # Argumentos del servidor SGLang (compatible con OpenAI, protegido con INTERNAL_API_KEY):
-    #   --model-path                 Ruta local del modelo MoE cuantizado GPTQ INT4 (group_size=64)
-    #   --host / --port              Escucha en todas las interfaces en el puerto interno 30000
-    #   --api-key                    Clave interna compartida con LiteLLM
-    #   --quantization               Formato real del modelo (compressed-tensors)
-    #   --moe-runner-backend marlin  Kernel Marlin optimizado para inferencia MoE INT4
-    #   --enable-paged-experts       Pagina expertos entre RAM y VRAM (16 residentes en GPU)
-    #   --enable-hierarchical-cache  HiCache de 100 GiB en RAM del sistema para prefijos
-    #   --schedule-policy lpm        Prioriza peticiones con prefijo más largo coincidente
-    #   --context-length 32768       Contexto máximo de 32K tokens
-    #   --kv-cache-dtype fp8_e4m3    Caché KV en FP8 para reducir a la mitad su VRAM
-    #   --mem-fraction-static 0.82   Reserva ~82% de la VRAM para pesos y caché KV
-    #   --max-running-requests 8     Hasta 8 peticiones concurrentes simultáneas
-    #   --reasoning-parser gemma4    Separa tokens de razonamiento del contenido final
-    #   --tool-call-parser gemma4    Habilita parsing de llamadas a herramientas (function calling)
+    command: >
+      python3 -m sglang.launch_server
+      --model-path /models/Gemma-4-12B-it-qat-w4a16-ct
+      --served-model-name gemma-4-chat
+      --host 0.0.0.0
+      --port 30000
+      --api-key ${INTERNAL_API_KEY}
+      --quantization compressed-tensors
+      --enable-hierarchical-cache
+      --hicache-size 100
+      --schedule-policy lpm
+      --context-length 32768
+      --kv-cache-dtype fp8_e4m3
+      --mem-fraction-static 0.78
+      --max-running-requests 16
+      --reasoning-parser gemma4
+      --tool-call-parser gemma4
+
+  # ==========================================================================
+  # Motor bajo demanda (--profile 26b): SGLang (Gemma 4 26B A4B GPTQ INT4)
+  # Usa expertos paginados y HiCache en RAM para encajar un modelo MoE en 16 GB VRAM
+  # ==========================================================================
+  sglang-chat-26b:
+    profiles: ["26b"]
+    image: lmsysorg/sglang:dev
+    container_name: sglang-gemma4-26b
+    restart: unless-stopped
+    ipc: host
+    cap_add:
+      - SYS_NICE
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    networks:
+      default:
+        aliases:
+          - sglang-chat
+    volumes:
+      - /srv/ai-models:/models:ro
+      - sglang-cache:/root/.cache/sglang
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      - HF_TOKEN=${HF_TOKEN}
     command: >
       python3 -m sglang.launch_server
       --model-path /models/Gemma-4-26B-A4B-GPTQ-INT4-G64
+      --served-model-name gemma-4-chat
       --host 0.0.0.0
       --port 30000
       --api-key ${INTERNAL_API_KEY}
@@ -243,7 +278,6 @@ services:
     command: --config /app/config.yaml --port 4000 --num_workers 4
     depends_on:
       - postgres-db
-      - sglang-chat
       - llama-autocomplete
 
   # ==========================================================================

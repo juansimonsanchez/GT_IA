@@ -1,7 +1,7 @@
 model_list:
   - model_name: gemma-4-chat
     litellm_params:
-      model: openai//models/Gemma-4-26B-A4B-GPTQ-INT4-G64
+      model: openai/gemma-4-chat
       api_base: http://sglang-chat:30000/v1
       api_key: os.environ/INTERNAL_API_KEY
 
@@ -14,5 +14,5 @@ model_list:
 litellm_settings:
   drop_params: true
   modify_params: true
-  request_timeout: 120
+  request_timeout: 300
   turn_off_message_logging: true
