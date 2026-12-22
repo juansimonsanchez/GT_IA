@@ -19,8 +19,9 @@ Desplegar, securizar y documentar una infraestructura de **Inteligencia Artifici
 * **API Gateway:** [LiteLLM](https://github.com/BerriAI/litellm) (proxy único con claves por usuario, cuotas y métricas en el stack de producción).
 * **Orquestación:** Docker y Docker Compose (`nvidia-container-toolkit`).
 * **Interfaz de Usuario y RAG:** [Open WebUI](https://github.com/open-webui/open-webui) con `PostgreSQL`, `Qdrant` y embeddings locales `BAAI/bge-m3` acelerados en GPU mediante `llama.cpp`.
+* **Búsqueda Web Privada:** `SearXNG` integrado en formato JSON con Open WebUI.
 * **Integración en IDE:** Extensión [Continue](https://www.continue.dev/) en VS Code para chat y autocompletado local.
-* **Modelos Evaluados:** Familias abiertas y multimodales (Gemma 4, Qwen 2.5 / 3 / 3.5 / 3.8, DeepSeek-Coder, GPT-OSS) en versiones cuantizadas (`AWQ 4-bit`, `GPTQ INT4`, `FP8`, `GGUF`).
+* **Modelos Evaluados:** Familias abiertas y multimodales (Gemma 4, Qwen 2.5 / 3 / 3.5 / 3.8, DeepSeek-Coder, GPT-OSS) en versiones cuantizadas (`AWQ 4-bit`, `GPTQ INT4`, `QAT W4A16`, `FP8`, `GGUF`).
 * **APIs:** Interfaz compatible con el estándar OpenAI y descarga desde Hugging Face.
 
 ## Estructura del Repositorio
@@ -31,10 +32,28 @@ Desplegar, securizar y documentar una infraestructura de **Inteligencia Artifici
 │   ├── Ollama/                                    # Docker Compose: Ollama + warmup + Open WebUI
 │   ├── vLLM/                                      # Docker Compose: vLLM (Qwen2.5-7B-AWQ) + Open WebUI
 │   ├── sglang/                                    # Docker Compose: SGLang (Gemma 4 26B A4B) + Open WebUI
-│   ├── SGlang-Llama/                              # Stack de producción: SGLang (Gemma 4 12B diario / 26B perfil 26b) + llama.cpp (autocompletado y embeddings) + LiteLLM + PostgreSQL + Qdrant + Open WebUI + SearXNG
+│   ├── SGlang-Llama/                              # Stack de producción completo (Gemma 4 12B diario / 26B --profile 26b)
+│   │   ├── despliegue-stack-ia-produccion.md      # Guía de arquitectura con diagrama, despliegue, perfiles 12B/26B y benchmarks
+│   │   ├── guia-basica-openwebui.md               # Manual de uso, administración, importación CSV, RAG, SearXNG y parámetros
+│   │   ├── docker-compose.yml                     # Stack: SGLang (12B/26B), llama-coder, llama-embed, litellm, open-webui, postgres, qdrant y searxng
+│   │   ├── litellm_config.yaml                    # Enrutado OpenAI-compatible para gemma-4-chat y qwen-coder-autocomplete
+│   │   ├── init-db.sh                             # Inicialización de las bases de datos litellm y openwebui en PostgreSQL
+│   │   ├── .env.example                           # Plantilla de variables de entorno y claves del stack
+│   │   ├── searxng/
+│   │   │   └── settings.yml                       # Configuración JSON sin rate limiter para Open WebUI
+│   │   └── img/                                   # Diagrama, capturas de nvidia-smi / docker ps y guía de Open WebUI
+│   │       ├── diagrama-despliegue-stack-ia.png
+│   │       ├── servidor-nvidia-smi.png
+│   │       ├── servidor-docker-ps.png
+│   │       └── openwebui-*.png
 │   ├── llama-cpp/                                 # Docker Compose: llama.cpp (autocompletado + Gemma 4) + Open WebUI
+│   │   ├── docker-compose.yml
+│   │   └── README.md
 │   ├── LMDeploy/                                  # Docker Compose: LMDeploy (TurboMind) + Open WebUI
 │   ├── tensorRT/                                  # Docker Compose: TensorRT-LLM + Open WebUI
+│   │   ├── docker-compose.yaml
+│   │   ├── extra-llm-api-config.yml
+│   │   └── .env.example
 │   ├── Gemma4-e4b-it/                             # Docker Compose: vLLM + Gemma 4 E4B (multimodal) + Open WebUI
 │   └── Qwen2.5-7B/                                # Docker Compose: vLLM + Qwen2.5-VL-7B + Open WebUI
 ├── benchmark/
@@ -76,7 +95,8 @@ Desplegar, securizar y documentar una infraestructura de **Inteligencia Artifici
 ### Guías de despliegue y benchmarks
 
 * **Motores en Docker:** [Guía de Despliegue en `docker/README.md`](docker/README.md) (resumen de puertos, rutas de modelos y ejecución).
-* **Stack de producción completo:** [Despliegue de Stack IA en Producción (`docker/SGlang-Llama`)](docker/SGlang-Llama/despliegue-stack-ia-produccion.md) (`SGLang` + `llama.cpp` + `LiteLLM` + `PostgreSQL` + `Qdrant` + `Open WebUI` + `SearXNG`).
+* **Stack de producción completo:** [Despliegue de Stack IA en Producción (`docker/SGlang-Llama`)](docker/SGlang-Llama/despliegue-stack-ia-produccion.md) (diagrama de arquitectura, perfiles GPU `Gemma 4 12B` diario / `26B A4B` bajo `--profile 26b`, RAG en GPU con `llama-embed`, `LiteLLM`, `PostgreSQL`, `Qdrant`, `Open WebUI`, `SearXNG` y benchmarks de concurrencia).
+* **Uso básico de Open WebUI:** [Guía de Uso Básico de Open WebUI (`docker/SGlang-Llama/guia-basica-openwebui.md`)](docker/SGlang-Llama/guia-basica-openwebui.md) (chat, panel de administración, importación CSV de usuarios, búsqueda web con SearXNG, colecciones RAG y ajuste de parámetros de modelos).
 * **Despliegue `llama.cpp` + Continue:** [Guía `docker/llama-cpp/README.md`](docker/llama-cpp/README.md) (autocompletado y chat local desde VS Code).
 * **Batería de prompts y referencia:** [Benchmark y Evaluación de Modelos Locales de IA](benchmark/resultados/Benchmark%20y%20Evaluaci%C3%B3n%20de%20Modelos%20Locales%20de%20IA.md) (16 prompts técnicos y didácticos evaluados; salidas individuales en `benchmark/resultados/*.txt`).
 
