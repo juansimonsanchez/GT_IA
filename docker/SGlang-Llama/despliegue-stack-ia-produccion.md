@@ -4,6 +4,65 @@ Esta guía recoge la arquitectura completa, la configuración real verificada y 
 
 ---
 
+## Introducción y diagrama de arquitectura
+
+![Diagrama de despliegue del stack IA local en producción](./img/diagrama-despliegue-stack-ia.png)
+
+La infraestructura está diseñada para dar servicio a un equipo de **20 a 40 desarrolladores** de forma local (**100 % offline** para los modelos de IA), combinando chat multimodal (texto e imágenes), autocompletado en tiempo real en VS Code, RAG acelerado por GPU y búsqueda web privada.
+
+Todo el despliegue corre sobre un único servidor anfitrión con **2 × Intel Xeon Bronze 3204 (12 núcleos físicos a 1,90 GHz)**, **470 GiB de RAM útil**, bus **PCIe 4.0** y una GPU **NVIDIA RTX 5070 Ti de 16 GB VRAM**.
+
+A continuación, se detalla cada una de las 5 capas del diagrama y cómo se reparten los recursos del sistema:
+
+### a. Capa de Clientes y Acceso
+
+* **Desarrolladores y Usuarios (20–40):** Acceden a la infraestructura desde sus equipos mediante dos vías principales:
+  * **Navegador Web (`HTTP :3000`):** Para interactuar con la interfaz de chat, subir documentos al sistema RAG y realizar búsquedas web.
+  * **VS Code con la extensión Continue (`REST API :4000`):** Para autocompletado de código en línea (*Fill-in-the-Middle* / FIM), edición y chat integrado directamente en el editor.
+
+### b. Capa de Acceso y Orquestación (CPU)
+
+Esta capa gestiona la autenticación, las interfaces y el enrutamiento sin consumir memoria de la GPU:
+
+* **`open-webui` (Puerto `3000 → 8080` interno):** Es la interfaz web de chat y el cliente RAG. Se ejecuta en CPU y se limita explícitamente a 6 hilos (`OMP_NUM_THREADS=6`, `MKL_NUM_THREADS=6`, `OPENBLAS_NUM_THREADS=6`) para operar dentro de un solo socket NUMA y evitar contención entre los dos procesadores Xeon. Consume ~669 MiB–1,54 GiB de RAM y tiene `HF_HUB_OFFLINE=1` para garantizar que no intente descargar modelos de internet.
+* **`litellm` / `litellm-proxy` (Puerto `4000`):** Actúa como puerta de enlace API única compatible con el formato de OpenAI, operando con 4 *workers* en paralelo (~4,3 GiB de RAM). Gestiona claves virtuales por desarrollador, límites de velocidad (ej. 60 RPM y 2 peticiones simultáneas por clave) y métricas de uso, manteniendo desactivado el registro de mensajes (`turn_off_message_logging: true`) para proteger la privacidad del código.
+
+### c. Capa de Inferencia en GPU (RTX 5070 Ti — 16 GB VRAM)
+
+Los motores de inferencia comparten los `16.303 MiB` de VRAM de la tarjeta gráfica mediante un ajuste fino de presupuestos de memoria:
+
+* **`sglang-chat` (`sglang-gemma4-12b` — perfil diario, puerto `30000`):** Ejecuta Gemma 4 12B QAT W4A16 íntegramente en GPU (100 % VRAM, sin paginación de expertos) para chat, código y visión. Ocupa ~12,3 GiB de VRAM (`8,78 GB` de pesos + `1,75 GB` de caché KV en FP8) y fija `99,5 GiB` de RAM mediante `mlock` para la caché jerárquica HiCache (acelerando enormemente los prefijos repetidos o *system prompts* compartidos gracias a RadixAttention). Permite atender hasta 16 peticiones simultáneas en una sola oleada.
+* **`sglang-chat-26b` (`sglang-gemma4-26b` — perfil bajo demanda `--profile 26b`, puerto `30000`):** Es un contenedor alternativo que se levanta solo para tareas puntuales de máxima calidad (1–2 usuarios) con Gemma 4 26B A4B GPTQ INT4. Utiliza *Paged Experts* (mantiene 16 de los 128 expertos residentes en VRAM y los 128 en los `111 GiB` de RAM). Comparte el alias de red `sglang-chat` y el nombre de modelo servido (`gemma-4-chat`), por lo que se puede alternar entre el modelo 12B y el 26B sin reiniciar ni reconfigurar LiteLLM, Open WebUI ni VS Code.
+* **`llama-autocomplete` (`llama-coder`, puerto `8080`):** Motor `llama.cpp` CUDA sirviendo Qwen2.5-Coder 1.5B (GGUF Q4_K_M). Carga todas sus capas en GPU (~2,1 GiB VRAM y ~645 MiB RAM) y divide un contexto de `32.768` tokens en 16 *slots* paralelos de `2.048` tokens con *continuous batching* y FlashAttention, logrando latencias de primer token de 95 a 282 ms.
+* **`llama-embed` (puerto `8081`):** Segunda instancia de `llama.cpp` CUDA dedicada en exclusiva a embeddings RAG con BAAI/bge-m3 (GGUF Q4_K_M, 1024 dimensiones, multilingüe ES/EN). Ocupa solo ~500 MiB de VRAM y ~400 MiB de RAM con 2 *slots* paralelos. Descargar esta tarea a la GPU multiplica la velocidad de indexación por ~120–133× respecto a ejecutarla en CPU (un manual de 6.790 páginas se indexa en ~13 minutos en lugar de más de 15 horas).
+
+*(Con el perfil diario de 12B, los tres motores activos en GPU suman ~15,2 GiB usados, dejando `665 MiB` de margen libre en la RTX 5070 Ti).*
+
+### d. Capa de Datos y Búsqueda (CPU)
+
+Servicios auxiliares ligeros que dan persistencia y contexto externo al stack sin tocar la VRAM:
+
+* **`postgres-db` (`ai-postgres`, puerto `5432`):** PostgreSQL 16 Alpine (~97–128 MiB RAM). Aloja dos bases de datos independientes creadas al arranque: `litellm` (claves virtuales, usuarios y métricas del proxy) y `openwebui` (usuarios, configuraciones e historiales de chat).
+* **`qdrant` (`openwebui-qdrant`, puerto `6333`):** Base de datos vectorial (~60–360 MiB RAM según volumen) que almacena los vectores generados por `llama-embed` para realizar búsquedas híbridas RAG en milisegundos.
+* **`searxng` (puerto `127.0.0.1:8080`):** Metabuscador web privado basado en Granian (~97 MiB RAM). Está configurado con el formato `json` habilitado (obligatorio para que Open WebUI lea los resultados) y el *rate limiter* interno desactivado. Solo se expone en `127.0.0.1` en el host para diagnóstico local, quedando aislado de la LAN.
+
+### e. Almacenamiento y Volúmenes Persistentes
+
+Garantizan que los modelos, cachés compiladas y datos sobrevivan a reinicios o actualizaciones de contenedores:
+
+* **`/srv/ai-models` (Montaje del host en solo lectura `:ro`):** Contiene los pesos de los cuatro modelos locales (`Gemma-4-12B-it-qat-w4a16-ct`, `Gemma-4-26B-A4B-GPTQ-INT4-G64`, `qwen2.5-coder-1.5b-instruct-q4_k_m.gguf` y `bge-m3-q4_k_m.gguf`).
+* **`sglang-cache`:** Almacena los kernels CUDA JIT compilados específicamente para la arquitectura Blackwell (`sm120f`). Evita esperar ~14 minutos de recompilación en cada reinicio del contenedor de SGLang.
+* **`postgres-data`, `qdrant-data` y `open-webui-data`:** Persisten las bases de datos relacionales, las colecciones vectoriales de RAG y los archivos subidos/configuraciones de Open WebUI (objetivo principal de las copias de seguridad periódicas).
+* **`searxng-cache`:** Caché interna persistente del metabuscador.
+
+> [!NOTE]
+> **Nota sobre el flujo real de conexiones en el diagrama:** En la representación visual de arriba conviene tener en cuenta tres matices técnicos exactos de la configuración (`docker-compose.yml` y `litellm_config.yaml`):
+> * **`open-webui` hacia `llama-embed`:** Open WebUI se conecta directamente a `http://llama-embed:8081/v1` para generar los embeddings RAG (no pasa a través de `litellm`), y usa `litellm` únicamente para el chat (`http://litellm:4000/v1`).
+> * **`litellm` hacia `sglang-chat` y `llama-autocomplete`:** LiteLLM enruta por red interna Docker hacia `http://sglang-chat:30000/v1` y `http://llama-autocomplete:8080/v1` mediante API REST compatible con OpenAI (no gRPC).
+> * **Aislamiento de `sglang-chat`:** Open WebUI no se comunica de forma directa con `sglang-chat`, sino siempre a través de `litellm`.
+
+---
+
 ## 1. Arquitectura y reparto de recursos
 
 | Servicio | Motor / Tecnología | Función | Consumo Hardware en Producción |
